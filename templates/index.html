@@ -498,7 +498,7 @@
                     <div class="gear-dropdown">
                       <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                       <div class="gear-dropdown-menu">
-                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ account.id }}-{{ tr.id }}')">Edit Transfer</button>
+                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ tr.id }}')">Edit Transfer</button>
                         <form action="/delete_transfer" method="POST" class="state-form" style="margin:0"
                               onsubmit="return confirm('Delete this transfer from both accounts?')">
                           <input type="hidden" name="transfer_id" value="{{ tr.id }}">
@@ -520,33 +520,6 @@
                 {% endfor %}
               </tbody>
             </table>
-            {% for tr in cat.transfers %}
-            <!-- Edit transfer modal -->
-            <div id="modal-edit-transfer-{{ account.id }}-{{ tr.id }}" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-edit-transfer-{{ account.id }}-{{ tr.id }}')">
-              <div class="modal">
-                <h3>Edit Transfer</h3>
-                <form action="/edit_transfer" method="POST" class="modal-form state-form">
-                  <input type="hidden" name="transfer_id" value="{{ tr.id }}">
-                  <input type="hidden" name="year"  value="{{ year }}">
-                  <input type="hidden" name="month" value="{{ month }}">
-                  <input type="hidden" name="open"  value="" class="open-state">
-                  <label>Date</label>
-                  <input type="date" name="date" value="{{ tr.date }}" required>
-                  <label>Amount</label>
-                  <input type="number" name="amount" value="{{ tr.amount }}" step="0.01" min="0" required>
-                  <label>Description <span style="font-size:10px;color:var(--text-muted)">(optional)</span></label>
-                  <input type="text" name="description" value="{{ tr.description or '' }}">
-                  <label class="checkbox-inline" style="padding:6px 0 2px">
-                    <input type="checkbox" name="is_pending" {% if tr.is_pending %}checked{% endif %}> Mark as pending (won't affect balances until paid)
-                  </label>
-                  <div class="modal-actions">
-                    <button type="button" class="btn-cancel" onclick="closeModal('modal-edit-transfer-{{ account.id }}-{{ tr.id }}')">Cancel</button>
-                    <button type="submit">Save</button>
-                  </div>
-                </form>
-              </div>
-            </div>
-            {% endfor %}
             {% else %}<p class="empty">No transfers this month.</p>{% endif %}
 
             {% elif cat.category_type == 'investment' %}
@@ -719,6 +692,7 @@
             {% elif cat.category_type == 'loan' %}
             <div class="sub-toolbar">
               <button class="btn-add-sm" onclick="openAddTxnModal('modal-add-txn-{{ cat.id }}')">+ Add Transaction</button>
+              <button class="btn-add-sm" onclick="openTransferModal({{ account.id }}, {{ cat.id }})">+ Pay by Transfer</button>
             </div>
             {% if cat.transactions %}
             <table>
@@ -727,7 +701,7 @@
                 {% for t in cat.transactions %}
                 <tr class="{{ t.type }}{% if t.is_pending %} pending{% endif %}" id="txn-{{ t.id }}">
                   <td>{{ t.transaction_date or t.pay_by_date }}{% if t.is_pending %} <span class="pending-badge">Pending</span>{% endif %}</td>
-                  <td>{{ t.description or '' }}</td>
+                  <td>{{ t.description or ('Transfer from ' ~ t.transfer.from_account_name if t.transfer else '') }}</td>
                   <td>{{ currency }}{{ "%.2f"|format(t.amount) }}</td>
                   <td>{% if t.type=='income' %}Payment{% else %}Interest{% endif %}</td>
                   <td>{% if t.is_pending %}—{% elif t.running_balance > 0 %}-{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% else %}{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% endif %}</td>
@@ -737,8 +711,20 @@
                     <div class="gear-dropdown">
                       <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                       <div class="gear-dropdown-menu">
+                        {% if t.transfer %}
+                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ t.transfer.id }}')">Edit Transfer</button>
+                        <form action="/delete_transfer" method="POST" class="state-form" style="margin:0"
+                              onsubmit="return confirm('Delete this transfer from both accounts?')">
+                          <input type="hidden" name="transfer_id" value="{{ t.transfer.id }}">
+                          <input type="hidden" name="year"  value="{{ year }}">
+                          <input type="hidden" name="month" value="{{ month }}">
+                          <input type="hidden" name="open"  value="" class="open-state">
+                          <button type="submit" class="gear-dropdown-item danger">Delete Transfer</button>
+                        </form>
+                        {% else %}
                         <button class="gear-dropdown-item" onclick="openModal('modal-edit-txn-{{ t.id }}')">Edit</button>
                         <button class="gear-dropdown-item danger" onclick="triggerDeleteTransaction({{ t.id }}, {{ year }}, {{ month }})">Delete</button>
+                        {% endif %}
                       </div>
                     </div>
                   </td>
@@ -758,6 +744,7 @@
             {% elif cat.category_type == 'credit_card' %}
             <div class="sub-toolbar">
               <button class="btn-add-sm" onclick="openAddTxnModal('modal-add-txn-{{ cat.id }}')">+ Add Transaction</button>
+              <button class="btn-add-sm" onclick="openTransferModal({{ account.id }}, {{ cat.id }})">+ Pay by Transfer</button>
             </div>
             {% if cat.transactions %}
             <table>
@@ -766,7 +753,7 @@
                 {% for t in cat.transactions %}
                 <tr class="{{ t.type }}{% if t.is_pending %} pending{% endif %}" id="txn-{{ t.id }}">
                   <td>{{ t.transaction_date or t.pay_by_date }}{% if t.is_pending %} <span class="pending-badge">Pending</span>{% endif %}</td>
-                  <td>{{ t.description or '' }}</td>
+                  <td>{{ t.description or ('Transfer from ' ~ t.transfer.from_account_name if t.transfer else '') }}</td>
                   <td>{{ currency }}{{ "%.2f"|format(t.amount) }}</td>
                   <td>{% if t.type=='income' %}Payment{% else %}Charge{% endif %}</td>
                   <td>{% if t.is_pending %}—{% elif t.running_balance > 0 %}-{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% else %}{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% endif %}</td>
@@ -776,8 +763,20 @@
                     <div class="gear-dropdown">
                       <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                       <div class="gear-dropdown-menu">
+                        {% if t.transfer %}
+                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ t.transfer.id }}')">Edit Transfer</button>
+                        <form action="/delete_transfer" method="POST" class="state-form" style="margin:0"
+                              onsubmit="return confirm('Delete this transfer from both accounts?')">
+                          <input type="hidden" name="transfer_id" value="{{ t.transfer.id }}">
+                          <input type="hidden" name="year"  value="{{ year }}">
+                          <input type="hidden" name="month" value="{{ month }}">
+                          <input type="hidden" name="open"  value="" class="open-state">
+                          <button type="submit" class="gear-dropdown-item danger">Delete Transfer</button>
+                        </form>
+                        {% else %}
                         <button class="gear-dropdown-item" onclick="openModal('modal-edit-txn-{{ t.id }}')">Edit</button>
                         <button class="gear-dropdown-item danger" onclick="triggerDeleteTransaction({{ t.id }}, {{ year }}, {{ month }})">Delete</button>
+                        {% endif %}
                       </div>
                     </div>
                   </td>
@@ -1069,7 +1068,7 @@
                     <div class="gear-dropdown">
                       <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                       <div class="gear-dropdown-menu">
-                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ account.id }}-{{ tr.id }}')">Edit Transfer</button>
+                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ tr.id }}')">Edit Transfer</button>
                         <form action="/delete_transfer" method="POST" class="state-form" style="margin:0"
                               onsubmit="return confirm('Delete this transfer from both accounts?')">
                           <input type="hidden" name="transfer_id" value="{{ tr.id }}">
@@ -1091,33 +1090,6 @@
                 {% endfor %}
               </tbody>
             </table>
-            {% for tr in cat.transfers %}
-            <!-- Edit transfer modal -->
-            <div id="modal-edit-transfer-{{ account.id }}-{{ tr.id }}" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-edit-transfer-{{ account.id }}-{{ tr.id }}')">
-              <div class="modal">
-                <h3>Edit Transfer</h3>
-                <form action="/edit_transfer" method="POST" class="modal-form state-form">
-                  <input type="hidden" name="transfer_id" value="{{ tr.id }}">
-                  <input type="hidden" name="year"  value="{{ year }}">
-                  <input type="hidden" name="month" value="{{ month }}">
-                  <input type="hidden" name="open"  value="" class="open-state">
-                  <label>Date</label>
-                  <input type="date" name="date" value="{{ tr.date }}" required>
-                  <label>Amount</label>
-                  <input type="number" name="amount" value="{{ tr.amount }}" step="0.01" min="0" required>
-                  <label>Description <span style="font-size:10px;color:var(--text-muted)">(optional)</span></label>
-                  <input type="text" name="description" value="{{ tr.description or '' }}">
-                  <label class="checkbox-inline" style="padding:6px 0 2px">
-                    <input type="checkbox" name="is_pending" {% if tr.is_pending %}checked{% endif %}> Mark as pending (won't affect balances until paid)
-                  </label>
-                  <div class="modal-actions">
-                    <button type="button" class="btn-cancel" onclick="closeModal('modal-edit-transfer-{{ account.id }}-{{ tr.id }}')">Cancel</button>
-                    <button type="submit">Save</button>
-                  </div>
-                </form>
-              </div>
-            </div>
-            {% endfor %}
             {% else %}<p class="empty">No transfers this month.</p>{% endif %}
 
             {% elif cat.category_type == 'investment' %}
@@ -1290,6 +1262,7 @@
             {% elif cat.category_type == 'loan' %}
             <div class="sub-toolbar">
               <button class="btn-add-sm" onclick="openAddTxnModal('modal-add-txn-{{ cat.id }}')">+ Add Transaction</button>
+              <button class="btn-add-sm" onclick="openTransferModal({{ account.id }}, {{ cat.id }})">+ Pay by Transfer</button>
             </div>
             {% if cat.transactions %}
             <table>
@@ -1298,7 +1271,7 @@
                 {% for t in cat.transactions %}
                 <tr class="{{ t.type }}{% if t.is_pending %} pending{% endif %}" id="txn-{{ t.id }}">
                   <td>{{ t.transaction_date or t.pay_by_date }}{% if t.is_pending %} <span class="pending-badge">Pending</span>{% endif %}</td>
-                  <td>{{ t.description or '' }}</td>
+                  <td>{{ t.description or ('Transfer from ' ~ t.transfer.from_account_name if t.transfer else '') }}</td>
                   <td>{{ currency }}{{ "%.2f"|format(t.amount) }}</td>
                   <td>{% if t.type=='income' %}Payment{% else %}Interest{% endif %}</td>
                   <td>{% if t.is_pending %}—{% elif t.running_balance > 0 %}-{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% else %}{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% endif %}</td>
@@ -1308,8 +1281,20 @@
                     <div class="gear-dropdown">
                       <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                       <div class="gear-dropdown-menu">
+                        {% if t.transfer %}
+                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ t.transfer.id }}')">Edit Transfer</button>
+                        <form action="/delete_transfer" method="POST" class="state-form" style="margin:0"
+                              onsubmit="return confirm('Delete this transfer from both accounts?')">
+                          <input type="hidden" name="transfer_id" value="{{ t.transfer.id }}">
+                          <input type="hidden" name="year"  value="{{ year }}">
+                          <input type="hidden" name="month" value="{{ month }}">
+                          <input type="hidden" name="open"  value="" class="open-state">
+                          <button type="submit" class="gear-dropdown-item danger">Delete Transfer</button>
+                        </form>
+                        {% else %}
                         <button class="gear-dropdown-item" onclick="openModal('modal-edit-txn-{{ t.id }}')">Edit</button>
                         <button class="gear-dropdown-item danger" onclick="triggerDeleteTransaction({{ t.id }}, {{ year }}, {{ month }})">Delete</button>
+                        {% endif %}
                       </div>
                     </div>
                   </td>
@@ -1329,6 +1314,7 @@
             {% elif cat.category_type == 'credit_card' %}
             <div class="sub-toolbar">
               <button class="btn-add-sm" onclick="openAddTxnModal('modal-add-txn-{{ cat.id }}')">+ Add Transaction</button>
+              <button class="btn-add-sm" onclick="openTransferModal({{ account.id }}, {{ cat.id }})">+ Pay by Transfer</button>
             </div>
             {% if cat.transactions %}
             <table>
@@ -1337,7 +1323,7 @@
                 {% for t in cat.transactions %}
                 <tr class="{{ t.type }}{% if t.is_pending %} pending{% endif %}" id="txn-{{ t.id }}">
                   <td>{{ t.transaction_date or t.pay_by_date }}{% if t.is_pending %} <span class="pending-badge">Pending</span>{% endif %}</td>
-                  <td>{{ t.description or '' }}</td>
+                  <td>{{ t.description or ('Transfer from ' ~ t.transfer.from_account_name if t.transfer else '') }}</td>
                   <td>{{ currency }}{{ "%.2f"|format(t.amount) }}</td>
                   <td>{% if t.type=='income' %}Payment{% else %}Charge{% endif %}</td>
                   <td>{% if t.is_pending %}—{% elif t.running_balance > 0 %}-{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% else %}{{ currency }}{{ "%.2f"|format(t.running_balance) }}{% endif %}</td>
@@ -1347,8 +1333,20 @@
                     <div class="gear-dropdown">
                       <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                       <div class="gear-dropdown-menu">
+                        {% if t.transfer %}
+                        <button class="gear-dropdown-item" onclick="openModal('modal-edit-transfer-{{ t.transfer.id }}')">Edit Transfer</button>
+                        <form action="/delete_transfer" method="POST" class="state-form" style="margin:0"
+                              onsubmit="return confirm('Delete this transfer from both accounts?')">
+                          <input type="hidden" name="transfer_id" value="{{ t.transfer.id }}">
+                          <input type="hidden" name="year"  value="{{ year }}">
+                          <input type="hidden" name="month" value="{{ month }}">
+                          <input type="hidden" name="open"  value="" class="open-state">
+                          <button type="submit" class="gear-dropdown-item danger">Delete Transfer</button>
+                        </form>
+                        {% else %}
                         <button class="gear-dropdown-item" onclick="openModal('modal-edit-txn-{{ t.id }}')">Edit</button>
                         <button class="gear-dropdown-item danger" onclick="triggerDeleteTransaction({{ t.id }}, {{ year }}, {{ month }})">Delete</button>
+                        {% endif %}
                       </div>
                     </div>
                   </td>
@@ -2053,7 +2051,7 @@
 
         <div class="guide-section">
           <h4>Transfers</h4>
-          <p>Transfers move money between two accounts (e.g., paying a credit card from checking). They appear in both the source and destination accounts as income and expense, but do not count as income or expense in the summary cards. Add a transfer via the Transfer category type or through the dedicated transfer form on a Debt account.</p>
+          <p>Transfers move money between two accounts (e.g., paying a credit card from checking). They appear in both the source and destination accounts as income and expense, but do not count as income or expense in the summary cards, except for payments toward a loan or credit card, which count as an expense. Add a transfer via the Transfer category type or with <strong>+ Pay by Transfer</strong> on a loan or credit card.</p>
         </div>
 
         <div class="guide-section">
@@ -2067,7 +2065,8 @@
             <li><strong>Remaining Balance</strong> — Starting Debt + Charges − Payments.</li>
           </ul>
           <p><strong>Recording a charge:</strong> Add an expense transaction to the Credit Card or Loan category. This increases the debt balance for the month.</p>
-          <p><strong>Recording a payment:</strong> Use a Transfer from your checking account to the Debt account. This does two things at once — it records an expense in the checking account (reducing its balance) and an income entry in the Debt account (reducing the amount owed). The transfer out of checking is excluded from the overall summary cards so the payment is counted only once, not as both an expense and an income.</p>
+          <p><strong>Recording a payment:</strong> Add a Transfer from your checking account to the Debt account and choose the loan or card under <strong>Pay Toward</strong>, or click <strong>+ Pay by Transfer</strong> on the loan or card itself. This one entry lowers your checking balance and the amount owed, and counts once in Total Expenses. Don't add a separate payment on the card, or it will be counted twice.</p>
+          <p>Transfers made before this option existed may not be applied to a loan or card. To apply one, edit the transfer and choose a category. If you had also entered that payment on the card, delete the separate entry.</p>
           <p>Because each month's starting debt is derived from the full history of prior transactions, the balance carries forward correctly on its own — no manual adjustment is needed when moving between months.</p>
         </div>
 
@@ -2204,6 +2203,49 @@
     </div>
   </div>
 
+  {% for tr in month_transfers %}
+  <!-- Edit transfer -->
+  <div id="modal-edit-transfer-{{ tr.id }}" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-edit-transfer-{{ tr.id }}')">
+    <div class="modal">
+      <h3>Edit Transfer</h3>
+      <form action="/edit_transfer" method="POST" class="modal-form state-form">
+        <input type="hidden" name="transfer_id" value="{{ tr.id }}">
+        <input type="hidden" name="to_account_id" value="{{ tr.to_account_id }}">
+        <input type="hidden" name="year"  value="{{ year }}">
+        <input type="hidden" name="month" value="{{ month }}">
+        <input type="hidden" name="open"  value="" class="open-state">
+        {% set debt_cats = debt_payment_categories | selectattr('account_id', 'equalto', tr.to_account_id) | list %}
+        {% if debt_cats %}
+        {% set assigned = tr.to_category_type in ('loan', 'credit_card') %}
+        <label>Pay Toward</label>
+        <select name="to_category_id">
+          {% if not assigned %}<option value="">— Not applied to a loan or card —</option>{% endif %}
+          {% for c in debt_cats %}
+          <option value="{{ c.id }}" {% if c.id == tr.to_category_id %}selected{% endif %}>{{ c.name }}</option>
+          {% endfor %}
+        </select>
+        {% if not assigned %}
+        <p style="font-size:11px;color:var(--text-muted);margin:0">If you also entered this payment on the loan or card, delete that entry when you choose a category here. Otherwise it counts twice.</p>
+        {% endif %}
+        {% endif %}
+        <label>Date</label>
+        <input type="date" name="date" value="{{ tr.date }}" required>
+        <label>Amount</label>
+        <input type="number" name="amount" value="{{ tr.amount }}" step="0.01" min="0" required>
+        <label>Description <span style="font-size:10px;color:var(--text-muted)">(optional)</span></label>
+        <input type="text" name="description" value="{{ tr.description or '' }}">
+        <label class="checkbox-inline" style="padding:6px 0 2px">
+          <input type="checkbox" name="is_pending" {% if tr.is_pending %}checked{% endif %}> Mark as pending (won't affect balances until paid)
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-cancel" onclick="closeModal('modal-edit-transfer-{{ tr.id }}')">Cancel</button>
+          <button type="submit">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+
   <!-- Add Transfer -->
   <div id="modal-add-transfer" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-add-transfer')">
     <div class="modal">
@@ -2220,12 +2262,16 @@
           {% endfor %}
         </select>
         <label>To Account</label>
-        <select name="to_account_id" id="tf-to-account" required>
+        <select name="to_account_id" id="tf-to-account" onchange="updateTransferCategories()" required>
           <option value="">— Select —</option>
           {% for a in all_accounts %}
           <option value="{{ a.id }}">{{ a.name }}</option>
           {% endfor %}
         </select>
+        <div id="tf-category-wrap" class="modal-form hidden">
+          <label>Pay Toward</label>
+          <select name="to_category_id" id="tf-to-category" disabled required></select>
+        </div>
         <label>Date</label>
         <input type="date" name="date" data-autofill required>
         <label>Amount</label>
@@ -2671,7 +2717,7 @@
   </div>
 
   <!-- Edit Transaction -->
-  {% for t in cat.transactions %}
+  {% for t in cat.transactions if not t.transfer %}
 
 
   <!-- Hidden delete form for transaction -->
@@ -2877,9 +2923,24 @@
     }
 
     // ── Transfer validation ───────────────────────────────────────────────────
-    function openTransferModal() {
+    const DEBT_PAYMENT_CATS = {{ debt_payment_categories|tojson }};
+
+    // Show the loans and cards of the receiving account, if it has any
+    function updateTransferCategories(selectedId) {
+      const accountId = document.getElementById('tf-to-account').value;
+      const cats   = DEBT_PAYMENT_CATS.filter(c => String(c.account_id) === accountId);
+      const select = document.getElementById('tf-to-category');
+      select.replaceChildren();
+      if (cats.length > 1) select.add(new Option('— Select —', ''));
+      cats.forEach(c => select.add(new Option(c.name, c.id)));
+      if (selectedId) select.value = String(selectedId);
+      select.disabled = cats.length === 0;
+      document.getElementById('tf-category-wrap').classList.toggle('hidden', cats.length === 0);
+    }
+    function openTransferModal(toAccountId, toCategoryId) {
       document.getElementById('tf-from-account').value = '';
-      document.getElementById('tf-to-account').value   = '';
+      document.getElementById('tf-to-account').value   = toAccountId || '';
+      updateTransferCategories(toCategoryId);
       document.getElementById('tf-error').style.display = 'none';
       openModal('modal-add-transfer');
     }

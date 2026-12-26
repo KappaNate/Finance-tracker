@@ -746,7 +746,22 @@ def edit_category(category_id, name, pay_by_date='', minimum_due=0,
     conn.close()
 
 def delete_category(category_id):
+    # Transfers that paid toward a loan or card stay on record: the money still
+    # left the other account, so move them to this account's Transfers category.
     conn = get_connection()
+    paid_by_transfer = conn.execute("""
+        SELECT c.account_id FROM categories c
+        JOIN transactions t ON t.category_id = c.id
+        JOIN transfers tr   ON tr.to_transaction_id = t.id
+        WHERE c.id=? AND c.category_type IN ('loan','credit_card')
+        LIMIT 1
+    """, (category_id,)).fetchone()
+    if paid_by_transfer:
+        transfer_cat_id = ensure_transfer_category(paid_by_transfer["account_id"])
+        conn.execute("""
+            UPDATE transactions SET category_id=?
+            WHERE category_id=? AND id IN (SELECT to_transaction_id FROM transfers)
+        """, (transfer_cat_id, category_id))
     conn.execute(
         "DELETE FROM transfers WHERE from_transaction_id IN "
         "(SELECT id FROM transactions WHERE category_id=?) OR "
@@ -1160,6 +1175,34 @@ def get_transfers_for_category(category_id, year=None, month=None):
     conn.close()
     return rows
 
+def get_transfers_for_month(year, month):
+    """All transfers dated in the month, with the category each one lands in."""
+    conn = get_connection()
+    rows = conn.execute("""
+        SELECT tr.*,
+               fa.name as from_account_name,
+               ta.name as to_account_name,
+               t_from.description as description,
+               COALESCE(t_from.is_pending, 0) as is_pending,
+               t_to.category_id   as to_category_id,
+               c_to.category_type as to_category_type
+        FROM transfers tr
+        JOIN accounts fa ON tr.from_account_id=fa.id
+        JOIN accounts ta ON tr.to_account_id  =ta.id
+        LEFT JOIN transactions t_from ON tr.from_transaction_id=t_from.id
+        LEFT JOIN transactions t_to   ON tr.to_transaction_id  =t_to.id
+        LEFT JOIN categories   c_to   ON t_to.category_id=c_to.id
+        WHERE tr.date LIKE ?
+        ORDER BY tr.date DESC
+    """, (f"{year}-{month:02d}%",)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+def get_debt_payment_categories(account_id=None):
+    """Loan and credit card categories, which a transfer can pay toward."""
+    return [c for c in get_categories(account_id)
+            if c["category_type"] in ("loan", "credit_card")]
+
 def create_transfer(date, amount, from_account_id, to_account_id,
                     from_cat_id, to_cat_id, description="", is_pending=0):
     conn = get_connection()
@@ -1186,7 +1229,10 @@ def create_transfer(date, amount, from_account_id, to_account_id,
     conn.close()
     return from_txn_id, to_txn_id
 
-def edit_transfer(transfer_id, date, amount, description="", is_pending=0):
+def edit_transfer(transfer_id, date, amount, description="", is_pending=0,
+                  to_category_id=None):
+    """Update both sides of a transfer. to_category_id moves the receiving side
+    to that category; None leaves it where it is."""
     conn = get_connection()
     tr   = conn.execute("SELECT * FROM transfers WHERE id=?", (transfer_id,)).fetchone()
     if tr:
@@ -1197,6 +1243,9 @@ def edit_transfer(transfer_id, date, amount, description="", is_pending=0):
             conn.execute("""UPDATE transactions
                             SET transaction_date=?, amount=?, description=?, is_pending=?
                             WHERE id=?""", (date, amount, desc, is_pending, txn_id))
+        if to_category_id is not None:
+            conn.execute("UPDATE transactions SET category_id=? WHERE id=?",
+                         (to_category_id, tr["to_transaction_id"]))
     conn.commit()
     conn.close()
 
