@@ -105,7 +105,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                         "income":    f"{currency}{income:.2f}",
                         "remaining": f"{currency}{remaining:.2f}",
                         "pay_by":    cat["pay_by_date"] or "—",
-                        "min_due":   f"{currency}{cat['minimum_due']:.2f}",
+                        "min_due":   f"{currency}{database.get_effective_minimum_due(cat['id'], year, month) or 0:.2f}",
                         "transactions": txn_rows
                     })
 
@@ -129,7 +129,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                     })
 
                 else:
-                    limit     = cat["budget_limit"] or 0
+                    limit     = database.get_effective_budget_limit(cat["id"], year, month) or 0
                     remaining = limit - spent
                     txn_rows  = []
                     if include_transactions:
