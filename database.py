@@ -468,10 +468,15 @@ def add_account(name, acct_type):
     max_order = conn.execute(
         "SELECT COALESCE(MAX(sort_order),0) FROM accounts"
     ).fetchone()[0]
-    conn.execute(
-        "INSERT INTO accounts (name,type,sort_order) VALUES (?,?,?)",
-        (name, acct_type, max_order + 1)
-    )
+    try:
+        conn.execute(
+            "INSERT INTO accounts (name,type,sort_order) VALUES (?,?,?)",
+            (name, acct_type, max_order + 1)
+        )
+    except sqlcipher3.IntegrityError:
+        # The connection is cached, so end the failed transaction here or it keeps the DB locked
+        conn.rollback()
+        raise
     conn.commit()
     new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.close()
@@ -551,11 +556,6 @@ def get_account_summary(account_id, year, month):
     ms   = f"{year}-{month:02d}"
     result = conn.execute("""
         SELECT
-            COALESCE((
-                SELECT SUM(budget_limit)
-                FROM categories
-                WHERE account_id=? AND category_type='budget'
-            ), 0) as total_budgeted,
             COALESCE(SUM(CASE WHEN t.type='expense' AND t.is_pending=0
                 AND (t.transaction_date LIKE ? OR t.pay_by_date LIKE ?)
                 THEN t.amount ELSE 0 END),0) as total_spent,
@@ -566,9 +566,11 @@ def get_account_summary(account_id, year, month):
         LEFT JOIN transactions t ON t.category_id=c.id
         WHERE c.account_id=?
           AND c.category_type != 'reserve'
-    """, (account_id, f"{ms}%", f"{ms}%", f"{ms}%", f"{ms}%", account_id)).fetchone()
+    """, (f"{ms}%", f"{ms}%", f"{ms}%", f"{ms}%", account_id)).fetchone()
     conn.close()
-    return result
+    summary = dict(result)
+    summary["total_budgeted"] = _sum_effective_budgets(account_id, year, month)
+    return summary
 
 def get_account_carryover(account_id, year, month):
     """Cumulative net of ALL transactions before this month (income − expenses)."""
@@ -1017,12 +1019,16 @@ def get_category_summary(category_id, year, month):
 
 def get_annual_reserved(account_id, year, month):
     """Sum of effective budget limits for annual-marked budget categories active in this month."""
+    return _sum_effective_budgets(account_id, year, month, annual_only=True)
+
+def _sum_effective_budgets(account_id, year, month, annual_only=False):
+    """Sum of effective budget limits for budget categories active in this month."""
     conn = get_connection()
     cats = conn.execute("""
         SELECT id, start_year, start_month, end_year, end_month
         FROM categories
-        WHERE account_id=? AND is_annual=1 AND category_type='budget'
-    """, (account_id,)).fetchall()
+        WHERE account_id=? AND category_type='budget' AND (is_annual=1 OR ?=0)
+    """, (account_id, int(annual_only))).fetchall()
     conn.close()
     total = 0.0
     for cat in cats:
@@ -1032,7 +1038,7 @@ def get_annual_reserved(account_id, year, month):
         if cat["end_year"] and cat["end_month"]:
             if (year, month) > (cat["end_year"], cat["end_month"]):
                 continue
-        total += get_effective_budget_limit(cat["id"], year, month)
+        total += get_effective_budget_limit(cat["id"], year, month) or 0
     return total
 
 # ---------- Transactions with running balance (debt) ----------
@@ -1092,12 +1098,17 @@ def upsert_interest(account_id, category_id, year, month,
     conn.commit()
     conn.close()
 
-def delete_interest(account_id, year, month):
+def delete_interest(account_id, category_id, year, month):
+    """Remove the month's interest setting and the transaction it generated."""
     conn = get_connection()
     conn.execute(
         "DELETE FROM account_interest WHERE account_id=? AND year=? AND month=?",
         (account_id, year, month)
     )
+    conn.execute("""
+        DELETE FROM transactions
+        WHERE category_id=? AND transaction_date LIKE ? AND description='Auto Interest'
+    """, (category_id, f"{year}-{month:02d}%"))
     conn.commit()
     conn.close()
 
@@ -1263,6 +1274,7 @@ def delete_transfer(transfer_id):
 
 def add_transaction(transaction_date, pay_by_date, description, payee,
                     payment_method, amount, txn_type, category_id, is_pending=0):
+    """Insert a transaction and return its id."""
     conn = get_connection()
     conn.execute("""
         INSERT INTO transactions
@@ -1273,7 +1285,9 @@ def add_transaction(transaction_date, pay_by_date, description, payee,
           payee or '', payment_method or '', amount, txn_type,
           category_id, is_pending))
     conn.commit()
+    new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.close()
+    return new_id
 
 def edit_transaction(transaction_id, transaction_date, pay_by_date,
                      description, payee, payment_method,

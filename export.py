@@ -13,6 +13,14 @@ from datetime import date
 MONTH_NAMES = ["January","February","March","April","May","June",
                "July","August","September","October","November","December"]
 
+def _txn_date(t):
+    """Return (date, date type), using the pay-by date when there is no transaction date."""
+    if t["transaction_date"]:
+        return t["transaction_date"], "Transaction"
+    if t["pay_by_date"]:
+        return t["pay_by_date"], "Pay By"
+    return "", ""
+
 def _get_export_data(cat_ids, year_months, include_transactions=True):
     """
     Returns a structured list of sections for export.
@@ -84,7 +92,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                             txn_type = ("Payment" if t["type"]=="income" else
                                         ("Interest" if ctype=="loan" else "Charge"))
                             txn_rows.append([
-                                t["date"],
+                                _txn_date(t)[0],
                                 f"{currency}{t['amount']:.2f}",
                                 txn_type,
                                 f"{currency}{t['running_balance']:.2f}"
@@ -97,7 +105,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                         "income":    f"{currency}{income:.2f}",
                         "remaining": f"{currency}{remaining:.2f}",
                         "pay_by":    cat["pay_by_date"] or "—",
-                        "min_due":   f"{currency}{cat['minimum_due']:.2f}",
+                        "min_due":   f"{currency}{database.get_effective_minimum_due(cat['id'], year, month) or 0:.2f}",
                         "transactions": txn_rows
                     })
 
@@ -110,7 +118,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                             if t.get('is_pending'):
                                 continue
                             txn_rows.append([
-                                t["date"], t["description"] or "",
+                                _txn_date(t)[0], t["description"] or "",
                                 t["payee"] or "", t["payment_method"] or "",
                                 f"{currency}{t['amount']:.2f}"
                             ])
@@ -121,7 +129,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                     })
 
                 else:
-                    limit     = cat["budget_limit"] or 0
+                    limit     = database.get_effective_budget_limit(cat["id"], year, month) or 0
                     remaining = limit - spent
                     txn_rows  = []
                     if include_transactions:
@@ -131,7 +139,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                             if t.get('is_pending'):
                                 continue
                             txn_rows.append([
-                                t["date"], t["date_type"], t["description"] or "",
+                                *_txn_date(t), t["description"] or "",
                                 t["payee"] or "", t["payment_method"] or "",
                                 t["type"].capitalize(),
                                 f"{currency}{t['amount']:.2f}"
