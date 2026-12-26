@@ -3,7 +3,7 @@ from flask import (Flask, render_template, request,
 import database
 import db_manager
 import export as exp
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import sqlcipher3
 import os
 import sys
@@ -35,6 +35,10 @@ def _handle_exception(e):
     except Exception:
         pass
     return "An unexpected error occurred. Check error.log in ~/.budget_app for details.", 500
+
+@app.errorhandler(database.MoveDateError)
+def _handle_move_date_error(e):
+    return str(e), 400
 
 _PREFS_DIR = os.path.join(os.path.expanduser('~'), '.budget_app')
 os.makedirs(_PREFS_DIR, exist_ok=True)
@@ -102,7 +106,7 @@ def _index_inner():
             next_year=year, next_month=month, month_options=[],
             account_data=[], all_categories=[], total_income=0, total_expenses=0,
             overall_balance=0, total_debt_remaining=0,
-            month_transfers=[], transfer_targets=[],
+            month_transfers=[], transfer_targets=[], date_limits={}, moved_accounts={},
             open_panels="", scroll_to="", currency="$", all_accounts=[],
             db_registry=db_registry, active_db_name=db_manager.get_active_name(),
             active_db_file=active_file, active_db_path=db_manager.get_db_path(active_file),
@@ -152,6 +156,14 @@ def _index_inner():
     all_cats     = database.get_categories()
     account_data = []
 
+    # Categories moved partway through this month show in both accounts, so anything
+    # they carry (budget, minimum due, balance) counts only in the new one
+    moves       = database.get_moves()
+    this_month  = f"{year}-{month:02d}"
+    split_moves = [m for m in moves if m["date"].startswith(this_month) and not m["date"].endswith("-01")]
+    moved_out   = {m["from_id"]: m for m in split_moves}
+    moved_in    = {m["to_id"]:   m for m in split_moves}
+
     for account in accounts:
         # Skip account if viewing outside its active range
         if account["start_year"] and account["start_month"]:
@@ -180,6 +192,7 @@ def _index_inner():
             total_expenses = 0.0
             total_payments = 0.0
             debt_remaining = 0.0
+            debt_moved_out = 0.0
 
             for cat in categories:
                 # Skip category if viewing outside its active range
@@ -225,7 +238,10 @@ def _index_inner():
                     remaining = starting + total_spent - total_income
                     total_expenses += total_spent
                     total_payments += total_income
-                    debt_remaining += remaining
+                    if cat["id"] in moved_out:
+                        debt_moved_out += remaining
+                    else:
+                        debt_remaining += remaining
                     txns = database.get_transactions_with_running_balance(cat["id"], base_limit, year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
@@ -280,6 +296,7 @@ def _index_inner():
                 "total_expenses": total_expenses,
                 "total_payments": total_payments,
                 "debt_remaining": debt_remaining,
+                "debt_moved_out": debt_moved_out,
                 "has_pending":    any(c["has_pending"] for c in cat_data),
                 "folders":        folder_list,
                 "categories": cat_data,
@@ -596,7 +613,8 @@ def _index_inner():
             carryover   = database.get_account_carryover(account["id"], year, month)
             net_balance = acct_summary["total_income"] - acct_summary["total_spent"] + carryover
             annual_reserved = database.get_annual_reserved(account["id"], year, month)
-            total_reserved  = sum(c.get("reserve_balance", 0) for c in cat_data if c.get("category_type") == "reserve")
+            total_reserved  = sum(c.get("reserve_balance", 0) for c in cat_data
+                                  if c.get("category_type") == "reserve" and c["id"] not in moved_out)
             unreserved      = net_balance - total_reserved
 
             for c in cat_data:
@@ -624,10 +642,27 @@ def _index_inner():
                 "start_month": account["start_month"],
             })
 
-    moving_on = database.get_moves_after_month(year, month)
+    # The category's last month here is the one holding the day before the transfer date
+    moves_label = {
+        m["from_id"]: f"Moves to {m['to_account']} on {database.format_day(m['date'])}" for m in moves
+        if (date.fromisoformat(m["date"]) - timedelta(days=1)).strftime("%Y-%m") == this_month
+    }
     for acct in account_data:
         for cat in acct["categories"]:
-            cat["moves_to"] = moving_on.get(cat["id"], "")
+            cat["moves_label"] = moves_label.get(cat["id"], "")
+            cat["moved_out"]   = moved_out.get(cat["id"])
+            cat["counted_budget"] = 0 if cat["moved_out"] else cat["budget_limit"]
+            if cat["moved_out"]:
+                cat["pay_by_date_display"] = ""
+            if cat["category_type"] == "budget" and cat["id"] in moved_in:
+                # Spending from before the move still uses up this month's budget
+                cat["moved_in"]     = moved_in[cat["id"]]
+                cat["spent_before"] = 0
+                part = cat["id"]
+                while part in moved_in:
+                    part = moved_in[part]["from_id"]
+                    cat["spent_before"] += database.get_category_summary(part, year, month)["total_spent"]
+                cat["remaining"] -= cat["spent_before"]
 
     overall_balance      = database.get_running_balance(account_data, year, month)
     total_debt_remaining = sum(a["debt_remaining"] for a in account_data if a.get("is_debt"))
@@ -725,6 +760,10 @@ def _index_inner():
         all_accounts=accounts,
         month_transfers=month_transfers,
         transfer_targets=database.get_transfer_target_categories(year, month),
+        date_limits=database.get_date_limits(),
+        # Tells the two halves of a moved category apart where only names are listed
+        moved_accounts={**{m["from_id"]: m["from_account"] for m in moves},
+                        **{m["to_id"]:   m["to_account"]   for m in moves}},
         db_registry=db_registry,
         active_db_name=active_db_name,
         active_db_file=active_db_file,
@@ -1140,13 +1179,21 @@ def set_category_folder():
     ))
 
 # ── Move between accounts ─────────────────────────────────────────────────────
+def _move_request(values):
+    """Return (kind, id, transfer date). Raises ValueError if the date isn't valid."""
+    kind = "folder" if values.get("kind") == "folder" else "category"
+    try:
+        move_date = date.fromisoformat(values.get("move_date", ""))
+    except ValueError:
+        raise ValueError("Enter a valid transfer date.")
+    return kind, int(values["id"]), move_date
+
 @app.route("/move_preview")
 def move_preview():
     """What a move would do, for the confirmation prompt."""
-    year, month = get_viewed_month(request.args)
-    kind        = "folder" if request.args.get("kind") == "folder" else "category"
     try:
-        plan = database.plan_move(kind, int(request.args["id"]), year, month)
+        kind, item_id, move_date = _move_request(request.args)
+        plan = database.plan_move(kind, item_id, move_date)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify({
@@ -1154,8 +1201,8 @@ def move_preview():
         "name":               plan["item"]["name"],
         "from_account":       plan["source"]["name"],
         "targets":            [{"id": a["id"], "name": a["name"]} for a in plan["targets"]],
-        "last_month":         date(year, month, 1).strftime("%B %Y"),
-        "first_month":        date(plan["next_year"], plan["next_month"], 1).strftime("%B %Y"),
+        "move_date":          database.format_day(move_date),
+        "shared_month":       move_date.strftime("%B %Y") if plan["shared_month"] else "",
         "categories":         [c["name"] for c in plan["categories"]],
         "staying":            [c["name"] for c in plan["staying"]],
         "later_transactions": plan["later_transactions"],
@@ -1164,15 +1211,15 @@ def move_preview():
 
 @app.route("/move_to_account", methods=["POST"])
 def move_to_account():
-    year, month = get_viewed_month(request.form)
-    kind        = "folder" if request.form.get("kind") == "folder" else "category"
     try:
-        database.move_to_account(kind, int(request.form["id"]),
-                                 int(request.form["to_account_id"]), year, month)
+        kind, item_id, move_date = _move_request(request.form)
+        database.move_to_account(kind, item_id, int(request.form["to_account_id"]), move_date)
     except ValueError as e:
         return str(e), 400
-    return redirect(url_for("index", year=year, month=month,
-                            open=request.form.get("open", "")))
+    return redirect(url_for("index",
+        year=request.form.get("year"), month=request.form.get("month"),
+        open=request.form.get("open", "")
+    ))
 
 # ── Start month routes ────────────────────────────────────────────────────────
 @app.route("/set_account_start", methods=["POST"])

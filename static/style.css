@@ -1051,6 +1051,8 @@ tbody tr.pending:hover td {
   vertical-align: middle;
   margin-left: 4px;
 }
+/* Opens over the form it is about */
+#modal-date-limit { z-index: 1100; }
 .moves-to-label {
   font-size: 11px;
   font-weight: 400;

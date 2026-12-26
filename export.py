@@ -34,7 +34,8 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
 
     # A category moved between accounts is one category per account. Include each
     # part of a selected one, and report every month from the part active in it.
-    links = database.get_move_links()
+    moves = database.get_moves()
+    links = {m["to_id"]: m["from_id"] for m in moves}
     while True:
         linked = {i for pair in links.items() if cat_id_set & set(pair) for i in pair}
         if linked <= cat_id_set:
@@ -43,6 +44,8 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
     moved = set(links) | set(links.values())
 
     for year, month in year_months:
+        # Moved partway through this month: the new account carries the budget and minimum due
+        moved_out = {m["from_id"]: m for m in moves if m["date"].startswith(f"{year}-{month:02d}")}
         month_label    = date(year, month, 1).strftime("%B %Y")
         month_totals   = database.get_monthly_totals(year, month)
         month_income   = month_totals["total_income"]   if month_totals else 0
@@ -60,6 +63,9 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                     continue
                 if cat["id"] in moved and not database.is_active_in_month(cat, year, month):
                     continue
+                move = moved_out.get(cat["id"])
+                if move:
+                    cat["name"] += f" (moved to {move['to_account']} on {database.format_day(move['date'])})"
 
                 ctype       = cat["category_type"]
                 cat_summary = database.get_category_summary(cat["id"], year, month)
@@ -116,8 +122,8 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                         "spent":     f"{currency}{spent:.2f}",
                         "income":    f"{currency}{income:.2f}",
                         "remaining": f"{currency}{remaining:.2f}",
-                        "pay_by":    cat["pay_by_date"] or "—",
-                        "min_due":   f"{currency}{database.get_effective_minimum_due(cat['id'], year, month) or 0:.2f}",
+                        "pay_by":    (not move and cat["pay_by_date"]) or "—",
+                        "min_due":   f"{currency}{(0 if move else database.get_effective_minimum_due(cat['id'], year, month)) or 0:.2f}",
                         "transactions": txn_rows
                     })
 
@@ -141,7 +147,7 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
                     })
 
                 else:
-                    limit     = database.get_effective_budget_limit(cat["id"], year, month) or 0
+                    limit     = 0 if move else database.get_effective_budget_limit(cat["id"], year, month) or 0
                     remaining = limit - spent
                     txn_rows  = []
                     if include_transactions:

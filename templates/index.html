@@ -202,6 +202,12 @@
             {% endif %}{% endfor %}
           </div>
         </div>
+        {% if account.debt_moved_out %}
+        <div class="summary-stat"><span class="stat-label">Balance Moved</span>
+          <span class="stat-value">{% if account.debt_moved_out > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(account.debt_moved_out|abs) }}</span>
+          <div class="stat-tip"><div class="stat-tip-row"><span>Owed when it moved to another account</span></div></div>
+        </div>
+        {% endif %}
         <div class="summary-stat"><span class="stat-label">Remaining Balance</span>
           <span class="stat-value {% if account.debt_remaining > 0 %}expenses{% else %}income{% endif %}">
             {% if account.debt_remaining > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(account.debt_remaining) }}</span>
@@ -259,7 +265,7 @@
         <div class="summary-stat"><span class="stat-label">Budgeted</span>
           <span class="stat-value">{{ currency }}{{ "%.2f"|format(account.total_budgeted) }}</span>
           <div class="stat-tip">
-            {% for cat in account.categories %}{% if cat.budget_limit > 0 and cat.category_type not in ('income','transfer','interest') %}
+            {% for cat in account.categories %}{% if cat.budget_limit > 0 and not cat.moved_out and cat.category_type not in ('income','transfer','interest') %}
             <div class="stat-tip-row"><span>{{ cat.name }}</span><span>{{ currency }}{{ "%.2f"|format(cat.budget_limit) }}</span></div>
             {% endif %}{% endfor %}
           </div>
@@ -376,7 +382,7 @@
               {% endif %}
               <strong>{{ cat.name }}</strong>
               {% if cat.has_pending %}<span class="pending-header-badge">Pending</span>{% endif %}
-              {% if cat.moves_to %}<span class="moves-to-label">Moves to {{ cat.moves_to }} next month</span>{% endif %}
+              {% if cat.moves_label %}<span class="moves-to-label">{{ cat.moves_label }}</span>{% endif %}
             </div>
             <div class="category-actions">
               <button class="btn-small note-btn {% if cat.note %}note-has-content{% endif %}"
@@ -410,7 +416,7 @@
             <div class="summary-stat"><span class="stat-label">Gained / Lost</span>
               <span class="stat-value {% if cat.gain_loss >= 0 %}income{% else %}expenses{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.gain_loss) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">End of Month Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'End of Month Balance' }}</span>
               <span class="stat-value {% if cat.end_balance >= 0 %}income{% else %}expenses{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.end_balance) }}</span></div>
           </div>
@@ -422,7 +428,7 @@
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
             <div class="summary-stat"><span class="stat-label">Withdrawn</span>
               <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.total_spent) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">Reserve Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'Reserve Balance' }}</span>
               <span class="stat-value {% if cat.reserve_balance >= 0 %}income{% else %}expenses{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.reserve_balance) }}</span></div>
           </div>
@@ -437,10 +443,10 @@
               <span class="stat-value">{% if cat.starting > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(cat.starting) }}</span></div>
             <div class="summary-stat"><span class="stat-label">Amount Paid</span>
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">Remaining Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'Remaining Balance' }}</span>
               <span class="stat-value {% if cat.remaining > 0 %}expenses{% else %}income{% endif %}">
                 {% if cat.remaining > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(cat.remaining) }}</span></div>
-            {% if cat.pay_by_date_display or cat.minimum_due %}
+            {% if not cat.moved_out and (cat.pay_by_date_display or cat.minimum_due) %}
             <div class="summary-stat"><span class="stat-label">Pay By</span>
               <span class="stat-value">{{ cat.pay_by_date_display or '—' }}</span></div>
             <div class="summary-stat"><span class="stat-label">Min. Due</span>
@@ -455,10 +461,10 @@
               <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.total_spent) }}</span></div>
             <div class="summary-stat"><span class="stat-label">Paid Toward Card</span>
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">Remaining Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'Remaining Balance' }}</span>
               <span class="stat-value {% if cat.remaining > 0 %}expenses{% else %}income{% endif %}">
                 {% if cat.remaining > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(cat.remaining) }}</span></div>
-            {% if cat.pay_by_date_display or cat.minimum_due %}
+            {% if not cat.moved_out and (cat.pay_by_date_display or cat.minimum_due) %}
             <div class="summary-stat"><span class="stat-label">Pay By</span>
               <span class="stat-value">{{ cat.pay_by_date_display or '—' }}</span></div>
             <div class="summary-stat"><span class="stat-label">Min. Due</span>
@@ -473,16 +479,22 @@
           {% elif cat.category_type == 'budget' %}
           <div class="category-summary">
             <div class="summary-stat"><span class="stat-label">Budgeted</span>
-              <span class="stat-value">{{ currency }}{{ "%.2f"|format(cat.budget_limit) }}</span></div>
+              <span class="stat-value">{% if cat.moved_out %}In {{ cat.moved_out.to_account }}{% else %}{{ currency }}{{ "%.2f"|format(cat.budget_limit) }}{% endif %}</span></div>
             {% if account.type == 'Savings' %}
             <div class="summary-stat"><span class="stat-label">Deposited</span>
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
             {% endif %}
             <div class="summary-stat"><span class="stat-label">Spent</span>
               <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.total_spent) }}</span></div>
+            {% if cat.spent_before %}
+            <div class="summary-stat"><span class="stat-label">Spent in {{ cat.moved_in.from_account }}</span>
+              <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.spent_before) }}</span></div>
+            {% endif %}
+            {% if not cat.moved_out %}
             <div class="summary-stat"><span class="stat-label">Remaining</span>
               <span class="stat-value {% if cat.remaining < 0 %}expenses{% else %}income{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.remaining) }}</span></div>
+            {% endif %}
             {% if cat.pay_by_date_display %}
             <div class="summary-stat"><span class="stat-label">Pay By</span>
               <span class="stat-value">{{ cat.pay_by_date_display }}</span></div>
@@ -834,13 +846,14 @@
             {% else %}<p class="empty">No income this month.</p>{% endif %}
 
             {% else %}
-            {% if cat.budget_limit > 0 %}
+            {% if cat.budget_limit > 0 and not cat.moved_out %}
+            {% set used = cat.total_spent + (cat.spent_before or 0) %}
             <div class="progress-wrap">
               <div class="progress-bar">
-                <div class="fill {% if cat.total_spent > cat.budget_limit %}over{% endif %}"
-                     style="width:{{ [[((cat.total_spent/cat.budget_limit*100)|int),0]|max,100]|min }}%"></div>
+                <div class="fill {% if used > cat.budget_limit %}over{% endif %}"
+                     style="width:{{ [[((used/cat.budget_limit*100)|int),0]|max,100]|min }}%"></div>
               </div>
-              <span class="progress-label">{{ "%.0f"|format(cat.total_spent/cat.budget_limit*100) }}% of budget used</span>
+              <span class="progress-label">{{ "%.0f"|format(used/cat.budget_limit*100) }}% of budget used</span>
             </div>
             {% endif %}
             <div class="sub-toolbar">
@@ -924,7 +937,7 @@
               {% endif %}
               <strong>{{ cat.name }}</strong>
               {% if cat.has_pending %}<span class="pending-header-badge">Pending</span>{% endif %}
-              {% if cat.moves_to %}<span class="moves-to-label">Moves to {{ cat.moves_to }} next month</span>{% endif %}
+              {% if cat.moves_label %}<span class="moves-to-label">{{ cat.moves_label }}</span>{% endif %}
             </div>
             <div class="category-actions">
               <button class="btn-small note-btn {% if cat.note %}note-has-content{% endif %}"
@@ -958,7 +971,7 @@
             <div class="summary-stat"><span class="stat-label">Gained / Lost</span>
               <span class="stat-value {% if cat.gain_loss >= 0 %}income{% else %}expenses{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.gain_loss) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">End of Month Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'End of Month Balance' }}</span>
               <span class="stat-value {% if cat.end_balance >= 0 %}income{% else %}expenses{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.end_balance) }}</span></div>
           </div>
@@ -970,7 +983,7 @@
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
             <div class="summary-stat"><span class="stat-label">Withdrawn</span>
               <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.total_spent) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">Reserve Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'Reserve Balance' }}</span>
               <span class="stat-value {% if cat.reserve_balance >= 0 %}income{% else %}expenses{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.reserve_balance) }}</span></div>
           </div>
@@ -985,10 +998,10 @@
               <span class="stat-value">{% if cat.starting > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(cat.starting) }}</span></div>
             <div class="summary-stat"><span class="stat-label">Amount Paid</span>
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">Remaining Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'Remaining Balance' }}</span>
               <span class="stat-value {% if cat.remaining > 0 %}expenses{% else %}income{% endif %}">
                 {% if cat.remaining > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(cat.remaining) }}</span></div>
-            {% if cat.pay_by_date_display or cat.minimum_due %}
+            {% if not cat.moved_out and (cat.pay_by_date_display or cat.minimum_due) %}
             <div class="summary-stat"><span class="stat-label">Pay By</span>
               <span class="stat-value">{{ cat.pay_by_date_display or '—' }}</span></div>
             <div class="summary-stat"><span class="stat-label">Min. Due</span>
@@ -1003,10 +1016,10 @@
               <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.total_spent) }}</span></div>
             <div class="summary-stat"><span class="stat-label">Paid Toward Card</span>
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
-            <div class="summary-stat"><span class="stat-label">Remaining Balance</span>
+            <div class="summary-stat"><span class="stat-label">{{ 'Balance Moved' if cat.moved_out else 'Remaining Balance' }}</span>
               <span class="stat-value {% if cat.remaining > 0 %}expenses{% else %}income{% endif %}">
                 {% if cat.remaining > 0 %}-{% endif %}{{ currency }}{{ "%.2f"|format(cat.remaining) }}</span></div>
-            {% if cat.pay_by_date_display or cat.minimum_due %}
+            {% if not cat.moved_out and (cat.pay_by_date_display or cat.minimum_due) %}
             <div class="summary-stat"><span class="stat-label">Pay By</span>
               <span class="stat-value">{{ cat.pay_by_date_display or '—' }}</span></div>
             <div class="summary-stat"><span class="stat-label">Min. Due</span>
@@ -1021,16 +1034,22 @@
           {% elif cat.category_type == 'budget' %}
           <div class="category-summary">
             <div class="summary-stat"><span class="stat-label">Budgeted</span>
-              <span class="stat-value">{{ currency }}{{ "%.2f"|format(cat.budget_limit) }}</span></div>
+              <span class="stat-value">{% if cat.moved_out %}In {{ cat.moved_out.to_account }}{% else %}{{ currency }}{{ "%.2f"|format(cat.budget_limit) }}{% endif %}</span></div>
             {% if account.type == 'Savings' %}
             <div class="summary-stat"><span class="stat-label">Deposited</span>
               <span class="stat-value income">{{ currency }}{{ "%.2f"|format(cat.total_income) }}</span></div>
             {% endif %}
             <div class="summary-stat"><span class="stat-label">Spent</span>
               <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.total_spent) }}</span></div>
+            {% if cat.spent_before %}
+            <div class="summary-stat"><span class="stat-label">Spent in {{ cat.moved_in.from_account }}</span>
+              <span class="stat-value expenses">{{ currency }}{{ "%.2f"|format(cat.spent_before) }}</span></div>
+            {% endif %}
+            {% if not cat.moved_out %}
             <div class="summary-stat"><span class="stat-label">Remaining</span>
               <span class="stat-value {% if cat.remaining < 0 %}expenses{% else %}income{% endif %}">
                 {{ currency }}{{ "%.2f"|format(cat.remaining) }}</span></div>
+            {% endif %}
             {% if cat.pay_by_date_display %}
             <div class="summary-stat"><span class="stat-label">Pay By</span>
               <span class="stat-value">{{ cat.pay_by_date_display }}</span></div>
@@ -1382,13 +1401,14 @@
             {% else %}<p class="empty">No income this month.</p>{% endif %}
 
             {% else %}
-            {% if cat.budget_limit > 0 %}
+            {% if cat.budget_limit > 0 and not cat.moved_out %}
+            {% set used = cat.total_spent + (cat.spent_before or 0) %}
             <div class="progress-wrap">
               <div class="progress-bar">
-                <div class="fill {% if cat.total_spent > cat.budget_limit %}over{% endif %}"
-                     style="width:{{ [[((cat.total_spent/cat.budget_limit*100)|int),0]|max,100]|min }}%"></div>
+                <div class="fill {% if used > cat.budget_limit %}over{% endif %}"
+                     style="width:{{ [[((used/cat.budget_limit*100)|int),0]|max,100]|min }}%"></div>
               </div>
-              <span class="progress-label">{{ "%.0f"|format(cat.total_spent/cat.budget_limit*100) }}% of budget used</span>
+              <span class="progress-label">{{ "%.0f"|format(used/cat.budget_limit*100) }}% of budget used</span>
             </div>
             {% endif %}
             <div class="sub-toolbar">
@@ -1558,11 +1578,23 @@
     </div>
   </div>
 
+  <!-- Transaction on the wrong side of a transfer date -->
+  <div id="modal-date-limit" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-date-limit')">
+    <div class="modal">
+      <h3>Date Not Allowed</h3>
+      <p id="date-limit-message" class="move-details"></p>
+      <div class="modal-actions" style="margin-top:16px;">
+        <button type="button" onclick="closeModal('modal-date-limit')">Change Date</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Move to another account -->
   <div id="modal-move" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-move')">
     <div class="modal">
       <h3 id="move-title"></h3>
-      <form id="move-form" action="/move_to_account" method="POST" class="modal-form state-form">
+      <form id="move-form" action="/move_to_account" method="POST" class="modal-form state-form"
+            onsubmit="return confirmingMove()">
         <input type="hidden" name="kind">
         <input type="hidden" name="id">
         <input type="hidden" name="year"  value="{{ year }}">
@@ -1571,12 +1603,15 @@
         <div id="move-choose" class="modal-form">
           <label>Move To</label>
           <select name="to_account_id" id="move-target"></select>
+          <label>Transfer Date</label>
+          <input type="date" name="move_date" id="move-date" required>
+          <p style="font-size:12px;color:var(--text-muted);margin:0;">Transactions before this date stay in the current account. This date and later go in the new one.</p>
         </div>
         <div id="move-confirm" class="move-details"></div>
         <p id="move-error" class="move-details"></p>
         <div class="modal-actions">
           <button type="button" class="btn-secondary" id="move-back" onclick="showMoveChoice()">Back</button>
-          <button type="button" id="move-next" onclick="showMoveConfirm()">Continue</button>
+          <button type="button" id="move-next" onclick="continueMove()">Continue</button>
           <button type="submit" id="move-submit" class="btn-danger-confirm">Move</button>
         </div>
       </form>
@@ -2040,7 +2075,8 @@
 
         <div class="guide-section">
           <h4>Moving Between Accounts</h4>
-          <p>To move a folder or category to another account, go to the last month it should appear in its current account, then choose <strong>Move to Account</strong> from its <strong>⚙</strong> menu. It starts in the new account the following month, and you confirm before anything changes. Earlier months stay in the original account, and any later transactions move with it.</p>
+          <p>To move a folder or category to another account, choose <strong>Move to Account</strong> from its <strong>⚙</strong> menu, then pick the account and a <strong>transfer date</strong>. You confirm before anything changes. Transactions before that date stay in the original account, and transactions on or after it go in the new one. From then on, neither account accepts a date on the other side.</p>
+          <p>If the date is partway through a month, that month shows in both accounts. Its budget, minimum due and balance count in the new account.</p>
           <p>Moving a folder moves every category in it, except a Transfers category. The balance of a loan, credit card, investment or reserve carries over. A move never transfers money, so add a transfer if the money is moving too. Debt and Investment accounts only exchange with accounts of the same type; Checking, Savings and Cash accounts exchange with each other.</p>
         </div>
 
@@ -2202,7 +2238,7 @@
   <div id="modal-edit-transfer-{{ tr.id }}" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-edit-transfer-{{ tr.id }}')">
     <div class="modal">
       <h3>Edit Transfer</h3>
-      <form action="/edit_transfer" method="POST" class="modal-form state-form">
+      <form action="/edit_transfer" method="POST" class="modal-form state-form" data-category="{{ tr.to_category_id }}">
         <input type="hidden" name="transfer_id" value="{{ tr.id }}">
         <input type="hidden" name="to_account_id" value="{{ tr.to_account_id }}">
         <input type="hidden" name="year"  value="{{ year }}">
@@ -2572,7 +2608,8 @@
         <label class="check-row" style="margin-top:4px;">
           <input type="checkbox" name="has_first_month" value="1"
                  {% if cat.cat_start_year and cat.cat_start_month %}checked{% endif %}
-                 data-loaded="{% if cat.cat_start_year and cat.cat_start_month %}1{% else %}0{% endif %}">
+                 data-loaded="{% if cat.cat_start_year and cat.cat_start_month %}1{% else %}0{% endif %}"
+                 {% if date_limits.get(cat.id, {}).get('from') %}disabled title="Set by the transfer date"{% endif %}>
           Set as First Month
           {% if cat.cat_start_year and cat.cat_start_month %}
           <span style="font-size:11px;color:var(--text-muted);font-weight:normal;">&nbsp;(since {{ cat.cat_start_month }}/{{ cat.cat_start_year }})</span>
@@ -2584,7 +2621,8 @@
         <label class="check-row" style="margin-top:8px;">
           <input type="checkbox" name="has_last_month" value="1"
                  {% if cat.cat_end_year and cat.cat_end_month %}checked{% endif %}
-                 data-loaded="{% if cat.cat_end_year and cat.cat_end_month %}1{% else %}0{% endif %}">
+                 data-loaded="{% if cat.cat_end_year and cat.cat_end_month %}1{% else %}0{% endif %}"
+                 {% if date_limits.get(cat.id, {}).get('before') %}disabled title="Set by the transfer date"{% endif %}>
           Set as Last Month
           {% if cat.cat_end_year and cat.cat_end_month %}
           <span style="font-size:11px;color:var(--text-muted);font-weight:normal;">&nbsp;(until {{ cat.cat_end_month }}/{{ cat.cat_end_year }})</span>
@@ -2802,7 +2840,7 @@
             <label>Move to Category</label>
             <select name="category_id">
               {% for c in all_categories %}
-                <option value="{{ c.id }}" {% if c.id==t.category_id %}selected{% endif %}>{{ c.name }}</option>
+                <option value="{{ c.id }}" {% if c.id==t.category_id %}selected{% endif %}>{{ c.name }}{% if c.id in moved_accounts %} ({{ moved_accounts[c.id] }}){% endif %}</option>
               {% endfor %}
             </select>
           </div>
@@ -3272,7 +3310,7 @@
       losses:   {{ account.categories|map(attribute='total_spent')|list|tojson }},
       {% else %}
       labels:   {{ account.categories|map(attribute='name')|list|tojson }},
-      budgeted: {{ account.categories|map(attribute='budget_limit')|list|tojson }},
+      budgeted: {{ account.categories|map(attribute='counted_budget')|list|tojson }},
       spent:    {{ account.categories|map(attribute='total_spent')|list|tojson }},
       {% endif %}
     };
@@ -3354,25 +3392,53 @@
     // ── Move to another account ───────────────────────────────────────────────
     let movePlan = null;
 
-    async function openMoveModal(kind, id) {
-      const resp = await fetch(`/move_preview?kind=${kind}&id=${id}&year=${YEAR}&month=${MONTH}`);
-      movePlan   = resp.headers.get('Content-Type').includes('json')
+    async function _loadMovePlan() {
+      const form   = document.getElementById('move-form').elements;
+      const params = new URLSearchParams({ kind: form.kind.value, id: form.id.value, move_date: form.move_date.value });
+      const resp   = await fetch('/move_preview?' + params);
+      const plan   = resp.headers.get('Content-Type').includes('json')
         ? await resp.json() : { error: await resp.text() };
-      const form = document.getElementById('move-form');
-      form.elements.kind.value = kind;
-      form.elements.id.value   = id;
-      if (!movePlan.error && movePlan.targets.length === 0)
-        movePlan.error = `There is no other account that can hold this ${kind}. `
+      if (!plan.error && plan.targets.length === 0)
+        plan.error = `No other account can hold this ${form.kind.value} on that date. `
           + 'Debt and Investment accounts only exchange with their own type; Checking, Savings and Cash accounts exchange with each other.';
-      document.getElementById('move-target').replaceChildren(
-        ...(movePlan.targets || []).map(a => new Option(a.name, a.id)));
-      document.getElementById('move-error').textContent = movePlan.error || '';
-      showMoveChoice();
+      if (!plan.error) {
+        const select = document.getElementById('move-target');
+        const chosen = select.value;
+        select.replaceChildren(...plan.targets.map(a => new Option(a.name, a.id)));
+        if (plan.targets.some(a => String(a.id) === chosen)) select.value = chosen;
+        else if (chosen) plan.error = 'That account isn\'t active on that date. Choose another account or date.';
+      }
+      document.getElementById('move-error').textContent = plan.error || '';
+      movePlan = plan;
+    }
+    async function openMoveModal(kind, id) {
+      const form = document.getElementById('move-form').elements;
+      form.kind.value = kind;
+      form.id.value   = id;
+      // Start from the 1st of next month, which leaves the viewed month whole
+      form.move_date.value = MONTH === 12
+        ? `${YEAR + 1}-01-01` : `${YEAR}-${String(MONTH + 1).padStart(2, '0')}-01`;
+      document.getElementById('move-target').replaceChildren();
+      await _loadMovePlan();
+      document.getElementById('move-title').textContent =
+        movePlan.name ? `Move ${movePlan.name}` : 'Move to Account';
+      _showMoveStep(false);
+    }
+    // Pressing Enter on the first step goes to the confirmation instead of moving
+    function confirmingMove() {
+      if (!document.getElementById('move-confirm').classList.contains('hidden')) return true;
+      continueMove();
+      return false;
+    }
+    async function continueMove() {
+      await _loadMovePlan();
+      if (movePlan.error) _showMoveStep(false);
+      else showMoveConfirm();
     }
     function _showMoveStep(confirming) {
       const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
-      show('move-choose',  !confirming && !movePlan.error);
-      show('move-next',    !confirming && !movePlan.error);
+      show('move-choose',  !confirming);
+      show('move-next',    !confirming);
       show('move-confirm', confirming);
       show('move-submit',  confirming);
       show('move-back',    confirming);
@@ -3380,16 +3446,18 @@
     }
     function showMoveChoice() {
       document.getElementById('move-title').textContent =
-        movePlan.name ? `Move ${movePlan.name}` : 'Move to Account';
+        `Move ${movePlan.name}`;
       _showMoveStep(false);
     }
     function showMoveConfirm() {
       const p      = movePlan;
       const target = document.getElementById('move-target').selectedOptions[0].text;
       const lines  = [
-        `${p.last_month} will be the last month in ${p.from_account}, and ${p.first_month} the first month in ${target}. `
-          + `${p.last_month} and earlier stay in ${p.from_account}.`
+        `Transactions before ${p.move_date} stay in ${p.from_account}. That date and later go in ${target}. `
+          + 'After the move, neither account accepts dates on the other side.'
       ];
+      if (p.shared_month && p.categories.length)
+        lines.push(`${p.shared_month} will show in both accounts. Its budget and minimum due count in ${target}.`);
       if (p.kind === 'folder')
         lines.push(p.categories.length
           ? `Categories moving with the folder: ${p.categories.join(', ')}.`
@@ -3397,7 +3465,7 @@
       if (p.staying.length)
         lines.push(`${p.staying.join(', ')} will stay in ${p.from_account}, because every account keeps its own transfers.`);
       if (p.later_transactions)
-        lines.push(`${p.later_transactions} transaction${p.later_transactions === 1 ? '' : 's'} dated ${p.first_month} or later will move too.`);
+        lines.push(`${p.later_transactions} transaction${p.later_transactions === 1 ? '' : 's'} dated ${p.move_date} or later will move now.`);
       p.balances.forEach(b => {
         const amount = (b.balance < 0 ? '-' : '') + {{ currency|tojson }} + Math.abs(b.balance).toFixed(2);
         lines.push(`${b.name} carries over its ${b.type === 'reserve' ? 'reserve' : ''} balance of ${amount}.`.replace('  ', ' '));
@@ -3565,6 +3633,34 @@
       }
       closeModal('modal-delete-transaction-warning');
     }
+
+    // ── Transfer date limits ──────────────────────────────────────────────────
+    // A moved category only accepts dates on its own side of the transfer date
+    const DATE_LIMITS = {{ date_limits|tojson }};
+
+    function moveDateError(form) {
+      const path = new URL(form.action).pathname;
+      if (!/^\/((add|edit)_(transaction|transfer)|save_interest)$/.test(path)) return '';
+      const value  = name => form.elements[name] ? form.elements[name].value : null;
+      const target = path.endsWith('transfer') ? value('to_category_id') : value('category_id');
+      const limit  = DATE_LIMITS[target === null ? form.dataset.category : target];
+      if (!limit) return '';
+      // Undated transactions are stored at the end of the viewed month
+      const day = value('transaction_date') || value('date') || value('interest_date') || value('pay_by_date')
+        || `${YEAR}-${String(MONTH).padStart(2, '0')}-99`;
+      if (limit.from   && day <  limit.from)   return limit.from_message;
+      if (limit.before && day >= limit.before) return limit.before_message;
+      return '';
+    }
+    // Capture phase, so this runs before the form's own checks close or submit it
+    document.addEventListener('submit', function(e) {
+      const error = moveDateError(e.target);
+      if (!error) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      document.getElementById('date-limit-message').textContent = error;
+      openModal('modal-date-limit');
+    }, true);
 
     // ── Transaction date warning ──────────────────────────────────────────────
     let pendingDateForm = null;
