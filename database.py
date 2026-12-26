@@ -468,10 +468,15 @@ def add_account(name, acct_type):
     max_order = conn.execute(
         "SELECT COALESCE(MAX(sort_order),0) FROM accounts"
     ).fetchone()[0]
-    conn.execute(
-        "INSERT INTO accounts (name,type,sort_order) VALUES (?,?,?)",
-        (name, acct_type, max_order + 1)
-    )
+    try:
+        conn.execute(
+            "INSERT INTO accounts (name,type,sort_order) VALUES (?,?,?)",
+            (name, acct_type, max_order + 1)
+        )
+    except sqlcipher3.IntegrityError:
+        # The connection is cached, so end the failed transaction here or it keeps the DB locked
+        conn.rollback()
+        raise
     conn.commit()
     new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.close()
@@ -1077,12 +1082,17 @@ def upsert_interest(account_id, category_id, year, month,
     conn.commit()
     conn.close()
 
-def delete_interest(account_id, year, month):
+def delete_interest(account_id, category_id, year, month):
+    """Remove the month's interest setting and the transaction it generated."""
     conn = get_connection()
     conn.execute(
         "DELETE FROM account_interest WHERE account_id=? AND year=? AND month=?",
         (account_id, year, month)
     )
+    conn.execute("""
+        DELETE FROM transactions
+        WHERE category_id=? AND transaction_date LIKE ? AND description='Auto Interest'
+    """, (category_id, f"{year}-{month:02d}%"))
     conn.commit()
     conn.close()
 
@@ -1214,6 +1224,7 @@ def delete_transfer(transfer_id):
 
 def add_transaction(transaction_date, pay_by_date, description, payee,
                     payment_method, amount, txn_type, category_id, is_pending=0):
+    """Insert a transaction and return its id."""
     conn = get_connection()
     conn.execute("""
         INSERT INTO transactions
@@ -1224,7 +1235,9 @@ def add_transaction(transaction_date, pay_by_date, description, payee,
           payee or '', payment_method or '', amount, txn_type,
           category_id, is_pending))
     conn.commit()
+    new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.close()
+    return new_id
 
 def edit_transaction(transaction_id, transaction_date, pay_by_date,
                      description, payee, payment_method,

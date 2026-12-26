@@ -4,7 +4,7 @@ import database
 import db_manager
 import export as exp
 from datetime import datetime, date
-import sqlite3
+import sqlcipher3
 import os
 import sys
 import shutil
@@ -972,7 +972,7 @@ def add_account():
             open=request.form.get("open", ""),
             scroll_to=f"account-panel-{new_id}"
         ))
-    except sqlite3.IntegrityError:
+    except sqlcipher3.IntegrityError:
         return jsonify({"error": f"An account named '{request.form['name']}' already exists."}), 400
 
 @app.route("/edit_account", methods=["POST"])
@@ -1180,14 +1180,7 @@ def delete_interest():
     category_id = int(request.form["category_id"])
     year        = int(request.form["year"])
     month       = int(request.form["month"])
-    database.delete_interest(account_id, year, month)
-    conn = sqlite3.connect(database.get_active_db())
-    conn.execute("""
-        DELETE FROM transactions
-        WHERE category_id=? AND transaction_date LIKE ? AND description='Auto Interest'
-    """, (category_id, f"{year}-{month:02d}%"))
-    conn.commit()
-    conn.close()
+    database.delete_interest(account_id, category_id, year, month)
     return redirect(url_for("index", year=year, month=month,
                             open=request.form.get("open", "")))
 
@@ -1249,7 +1242,7 @@ def add_transaction():
         mo  = int(request.form.get("month", datetime.now().month))
         txn_date = f"{yr:04d}-{mo:02d}-99"
     is_pending = 1 if request.form.get("is_pending") else 0
-    database.add_transaction(
+    new_id = database.add_transaction(
         txn_date,
         pay_date,
         request.form.get("description", ""),
@@ -1260,9 +1253,6 @@ def add_transaction():
         category_id,
         is_pending
     )
-    conn   = sqlite3.connect(database.get_active_db())
-    new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-    conn.close()
     open_set = set(filter(None, request.form.get("open", "").split(",")))
     for cat in database.get_categories():
         if cat["id"] == category_id:
