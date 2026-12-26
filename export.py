@@ -32,6 +32,16 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
     cat_id_set = set(cat_ids)
     sections   = []
 
+    # A category moved between accounts is one category per account. Include each
+    # part of a selected one, and report every month from the part active in it.
+    links = database.get_move_links()
+    while True:
+        linked = {i for pair in links.items() if cat_id_set & set(pair) for i in pair}
+        if linked <= cat_id_set:
+            break
+        cat_id_set |= linked
+    moved = set(links) | set(links.values())
+
     for year, month in year_months:
         month_label    = date(year, month, 1).strftime("%B %Y")
         month_totals   = database.get_monthly_totals(year, month)
@@ -47,6 +57,8 @@ def _get_export_data(cat_ids, year_months, include_transactions=True):
 
             for cat in cats:
                 if cat["id"] not in cat_id_set:
+                    continue
+                if cat["id"] in moved and not database.is_active_in_month(cat, year, month):
                     continue
 
                 ctype       = cat["category_type"]

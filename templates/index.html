@@ -326,6 +326,7 @@
                 <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                 <div class="gear-dropdown-menu">
                   <button class="gear-dropdown-item" onclick="openModal('modal-edit-folder-{{ folder.id }}')">Rename Folder</button>
+                  <button class="gear-dropdown-item" onclick="openMoveModal('folder', {{ folder.id }})">Move to Account</button>
                   <button class="gear-dropdown-item danger" onclick="triggerDeleteFolder({{ folder.id }})">Delete Folder</button>
                 </div>
               </div>
@@ -355,6 +356,7 @@
               {% endif %}
               <strong>{{ cat.name }}</strong>
               {% if cat.has_pending %}<span class="pending-header-badge">Pending</span>{% endif %}
+              {% if cat.moves_to %}<span class="moves-to-label">Moves to {{ cat.moves_to }} next month</span>{% endif %}
             </div>
             <div class="category-actions">
               <button class="btn-small note-btn {% if cat.note %}note-has-content{% endif %}"
@@ -364,6 +366,9 @@
                 <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                 <div class="gear-dropdown-menu">
                   <button class="gear-dropdown-item" onclick="openModal('modal-edit-cat-{{ cat.id }}')">Edit Category</button>
+                  {% if cat.category_type != 'transfer' %}
+                  <button class="gear-dropdown-item" onclick="openMoveModal('category', {{ cat.id }})">Move to Account</button>
+                  {% endif %}
                   <button class="gear-dropdown-item danger" onclick="triggerDeleteCategory({{ cat.id }}, {{ year }}, {{ month }})">Delete Category</button>
                 </div>
               </div>
@@ -925,6 +930,7 @@
               {% endif %}
               <strong>{{ cat.name }}</strong>
               {% if cat.has_pending %}<span class="pending-header-badge">Pending</span>{% endif %}
+              {% if cat.moves_to %}<span class="moves-to-label">Moves to {{ cat.moves_to }} next month</span>{% endif %}
             </div>
             <div class="category-actions">
               <button class="btn-small note-btn {% if cat.note %}note-has-content{% endif %}"
@@ -934,6 +940,9 @@
                 <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                 <div class="gear-dropdown-menu">
                   <button class="gear-dropdown-item" onclick="openModal('modal-edit-cat-{{ cat.id }}')">Edit Category</button>
+                  {% if cat.category_type != 'transfer' %}
+                  <button class="gear-dropdown-item" onclick="openMoveModal('category', {{ cat.id }})">Move to Account</button>
+                  {% endif %}
                   <button class="gear-dropdown-item danger" onclick="triggerDeleteCategory({{ cat.id }}, {{ year }}, {{ month }})">Delete Category</button>
                 </div>
               </div>
@@ -1581,6 +1590,31 @@
     </div>
   </div>
 
+  <!-- Move to another account -->
+  <div id="modal-move" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-move')">
+    <div class="modal">
+      <h3 id="move-title"></h3>
+      <form id="move-form" action="/move_to_account" method="POST" class="modal-form state-form">
+        <input type="hidden" name="kind">
+        <input type="hidden" name="id">
+        <input type="hidden" name="year"  value="{{ year }}">
+        <input type="hidden" name="month" value="{{ month }}">
+        <input type="hidden" name="open"  value="" class="open-state">
+        <div id="move-choose" class="modal-form">
+          <label>Move To</label>
+          <select name="to_account_id" id="move-target"></select>
+        </div>
+        <div id="move-confirm" class="move-details"></div>
+        <p id="move-error" class="move-details"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn-cancel" id="move-back"></button>
+          <button type="button" id="move-next" onclick="showMoveConfirm()">Continue</button>
+          <button type="submit" id="move-submit" class="btn-danger-confirm">Move</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- First month change warning -->
   <div id="modal-first-month-warning" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-first-month-warning')">
     <div class="modal">
@@ -2034,6 +2068,12 @@
             <li><strong>Interest</strong> — auto-calculated interest charges added to a Debt account.</li>
           </ul>
           <p>Hover over the <strong>⚙</strong> icon on a category to access options for editing its budget, type, pay-by date, minimum due, date range, and notes, or to delete it.</p>
+        </div>
+
+        <div class="guide-section">
+          <h4>Moving Between Accounts</h4>
+          <p>To move a folder or category to another account, go to the last month it should appear in its current account, then choose <strong>Move to Account</strong> from its <strong>⚙</strong> menu. It starts in the new account the following month, and you confirm before anything changes. Earlier months stay in the original account, and any later transactions move with it.</p>
+          <p>Moving a folder moves every category in it, except a Transfers category. The balance of a loan, credit card, investment or reserve carries over. A move never transfers money, so add a transfer if the money is moving too. Debt and Investment accounts only exchange with accounts of the same type; Checking, Savings and Cash accounts exchange with each other.</p>
         </div>
 
         <div class="guide-section">
@@ -3337,6 +3377,71 @@
         form.submit();
       }
       closeModal('modal-delete-folder-warning');
+    }
+
+    // ── Move to another account ───────────────────────────────────────────────
+    let movePlan = null;
+
+    async function openMoveModal(kind, id) {
+      const resp = await fetch(`/move_preview?kind=${kind}&id=${id}&year=${YEAR}&month=${MONTH}`);
+      movePlan   = resp.headers.get('Content-Type').includes('json')
+        ? await resp.json() : { error: await resp.text() };
+      const form = document.getElementById('move-form');
+      form.elements.kind.value = kind;
+      form.elements.id.value   = id;
+      if (!movePlan.error && movePlan.targets.length === 0)
+        movePlan.error = `There is no other account that can hold this ${kind}. `
+          + 'Debt and Investment accounts only exchange with their own type; Checking, Savings and Cash accounts exchange with each other.';
+      document.getElementById('move-target').replaceChildren(
+        ...(movePlan.targets || []).map(a => new Option(a.name, a.id)));
+      document.getElementById('move-error').textContent = movePlan.error || '';
+      showMoveChoice();
+      openModal('modal-move');
+    }
+    function _showMoveStep(confirming) {
+      const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
+      show('move-choose',  !confirming && !movePlan.error);
+      show('move-next',    !confirming && !movePlan.error);
+      show('move-confirm', confirming);
+      show('move-submit',  confirming);
+      const back = document.getElementById('move-back');
+      back.textContent = confirming ? 'Back' : 'Cancel';
+      back.onclick     = confirming ? showMoveChoice : () => closeModal('modal-move');
+    }
+    function showMoveChoice() {
+      document.getElementById('move-title').textContent =
+        movePlan.name ? `Move ${movePlan.name}` : 'Move to Account';
+      _showMoveStep(false);
+    }
+    function showMoveConfirm() {
+      const p      = movePlan;
+      const target = document.getElementById('move-target').selectedOptions[0].text;
+      const lines  = [
+        `${p.last_month} will be the last month in ${p.from_account}, and ${p.first_month} the first month in ${target}. `
+          + `${p.last_month} and earlier stay in ${p.from_account}.`
+      ];
+      if (p.kind === 'folder')
+        lines.push(p.categories.length
+          ? `Categories moving with the folder: ${p.categories.join(', ')}.`
+          : 'No categories will move with the folder.');
+      if (p.staying.length)
+        lines.push(`${p.staying.join(', ')} stays in ${p.from_account}, because every account keeps its own transfers.`);
+      if (p.later_transactions)
+        lines.push(`${p.later_transactions} transaction${p.later_transactions === 1 ? '' : 's'} dated ${p.first_month} or later will move too.`);
+      p.balances.forEach(b => {
+        const amount = (b.balance < 0 ? '-' : '') + {{ currency|tojson }} + Math.abs(b.balance).toFixed(2);
+        lines.push(`${b.name} carries over its ${b.type === 'reserve' ? 'reserve' : ''} balance of ${amount}.`.replace('  ', ' '));
+      });
+      if (p.balances.some(b => b.type === 'reserve' || b.type === 'investment'))
+        lines.push(`No money moves between the accounts. If you are moving the money too, add a transfer.`);
+      lines.push('This can\'t be undone automatically.');
+      document.getElementById('move-title').textContent = `Move ${p.name} to ${target}?`;
+      document.getElementById('move-confirm').replaceChildren(...lines.map(text => {
+        const el = document.createElement('p');
+        el.textContent = text;
+        return el;
+      }));
+      _showMoveStep(true);
     }
 
     // ── First month change warning ────────────────────────────────────────────

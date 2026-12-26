@@ -1051,6 +1051,20 @@ tbody tr.pending:hover td {
   vertical-align: middle;
   margin-left: 4px;
 }
+.moves-to-label {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.move-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.move-details.hidden, .move-details:empty { display: none; }
 .pending-header-badge {
   display: inline-flex;
   align-items: center;

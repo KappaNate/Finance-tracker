@@ -65,11 +65,11 @@ def _pay_by_display(day_str, year, month):
     except (ValueError, TypeError):
         return str(day_str)
 
-def get_viewed_month(req):
+def get_viewed_month(values):
     now = datetime.now()
     try:
-        year  = int(req.args.get("year",  now.year))
-        month = int(req.args.get("month", now.month))
+        year  = int(values.get("year",  now.year))
+        month = int(values.get("month", now.month))
         if month < 1:  year -= 1; month = 12
         if month > 12: year += 1; month = 1
     except (ValueError, TypeError):
@@ -86,7 +86,7 @@ def index():
 
 def _index_inner():
     now   = datetime.now()
-    year, month = get_viewed_month(request)
+    year, month = get_viewed_month(request.args)
 
     # If the active DB is encrypted but not yet unlocked, go straight to unlock
     active_file = db_manager.get_active_file()
@@ -162,7 +162,13 @@ def _index_inner():
                 continue
 
         categories   = database.get_categories(account["id"])
-        folders      = database.get_folders(account["id"])
+        folders      = [f for f in database.get_folders(account["id"])
+                        if database.is_active_in_month(f, year, month)]
+        folder_ids   = {f["id"] for f in folders}
+        for cat in categories:
+            # A Transfers category stays behind when its folder moves to another account
+            if cat["folder_id"] not in folder_ids:
+                cat["folder_id"] = None
         acct_summary = database.get_account_summary(account["id"], year, month)
         is_debt      = account["type"] == "Debt"
         is_invest    = account["type"] == "Investment"
@@ -611,6 +617,11 @@ def _index_inner():
                 "start_month": account["start_month"],
             })
 
+    moving_on = database.get_moves_after_month(year, month)
+    for acct in account_data:
+        for cat in acct["categories"]:
+            cat["moves_to"] = moving_on.get(cat["id"], "")
+
     overall_balance      = database.get_running_balance(account_data, year, month)
     total_debt_remaining = sum(a["debt_remaining"] for a in account_data if a.get("is_debt"))
     totals               = database.get_monthly_totals(year, month)
@@ -708,7 +719,7 @@ def _index_inner():
         month_transfers=month_transfers,
         debt_payment_categories=[
             {"id": c["id"], "name": c["name"], "account_id": c["account_id"]}
-            for c in database.get_debt_payment_categories()
+            for c in database.get_debt_payment_categories(None, year, month)
         ],
         db_registry=db_registry,
         active_db_name=active_db_name,
@@ -1124,6 +1135,41 @@ def set_category_folder():
         open=request.form.get("open","")
     ))
 
+# ── Move between accounts ─────────────────────────────────────────────────────
+@app.route("/move_preview")
+def move_preview():
+    """What a move would do, for the confirmation prompt."""
+    year, month = get_viewed_month(request.args)
+    kind        = "folder" if request.args.get("kind") == "folder" else "category"
+    try:
+        plan = database.plan_move(kind, int(request.args["id"]), year, month)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({
+        "kind":               kind,
+        "name":               plan["item"]["name"],
+        "from_account":       plan["source"]["name"],
+        "targets":            [{"id": a["id"], "name": a["name"]} for a in plan["targets"]],
+        "last_month":         date(year, month, 1).strftime("%B %Y"),
+        "first_month":        date(plan["next_year"], plan["next_month"], 1).strftime("%B %Y"),
+        "categories":         [c["name"] for c in plan["categories"]],
+        "staying":            [c["name"] for c in plan["staying"]],
+        "later_transactions": plan["later_transactions"],
+        "balances":           plan["balances"],
+    })
+
+@app.route("/move_to_account", methods=["POST"])
+def move_to_account():
+    year, month = get_viewed_month(request.form)
+    kind        = "folder" if request.form.get("kind") == "folder" else "category"
+    try:
+        database.move_to_account(kind, int(request.form["id"]),
+                                 int(request.form["to_account_id"]), year, month)
+    except ValueError as e:
+        return str(e), 400
+    return redirect(url_for("index", year=year, month=month,
+                            open=request.form.get("open", "")))
+
 # ── Start month routes ────────────────────────────────────────────────────────
 @app.route("/set_account_start", methods=["POST"])
 def set_account_start():
@@ -1222,7 +1268,7 @@ def add_transfer():
     except ValueError as e:
         return str(e), 400
     if to_cat_id is None:
-        if database.get_debt_payment_categories(to_account_id):
+        if database.get_debt_payment_categories(to_account_id, *get_viewed_month(request.form)):
             return "Choose which loan or credit card this transfer pays toward.", 400
         to_cat_id = database.ensure_transfer_category(to_account_id)
     from_cat_id = database.ensure_transfer_category(from_account_id)
