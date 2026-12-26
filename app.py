@@ -11,7 +11,7 @@ import shutil
 import threading
 import calendar
 
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.2.0"
 
 def resource_path(relative_path):
     """Get absolute path — works for dev and PyInstaller bundles."""
