@@ -136,7 +136,7 @@ main { max-width: 1100px; margin: 0 auto 2rem; padding: 0 1.5rem; }
 .section-title { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); }
 
 /* Sub toolbar (inside account/category body) */
-.sub-toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.sub-toolbar { gap: 8px; display: flex; justify-content: flex-end; margin-bottom: 12px; }
 
 /* Add buttons */
 .btn-add {

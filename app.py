@@ -102,6 +102,7 @@ def _index_inner():
             next_year=year, next_month=month, month_options=[],
             account_data=[], all_categories=[], total_income=0, total_expenses=0,
             overall_balance=0, total_debt_remaining=0,
+            month_transfers=[], debt_payment_categories=[],
             open_panels="", scroll_to="", currency="$", all_accounts=[],
             db_registry=db_registry, active_db_name=db_manager.get_active_name(),
             active_db_file=active_file, active_db_path=db_manager.get_db_path(active_file),
@@ -144,6 +145,9 @@ def _index_inner():
     current_year_months = [m for m in month_options if m["year"] == year]
 
     currency     = database.get_setting("currency_symbol") or "$"
+    month_transfers  = database.get_transfers_for_month(year, month)
+    # Payments that arrived by transfer: edited and deleted as a transfer so both sides stay in step
+    transfer_by_txn  = {tr["to_transaction_id"]: tr for tr in month_transfers}
     accounts     = database.get_accounts()
     all_cats     = database.get_categories()
     account_data = []
@@ -218,6 +222,7 @@ def _index_inner():
                     debt_remaining += remaining
                     txns = database.get_transactions_with_running_balance(cat["id"], base_limit, year, month)
                     for t in txns:
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                         t["note"] = database.get_note("transaction", t["id"], year, month)
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
@@ -642,6 +647,11 @@ def _index_inner():
             else:
                 for _t in _cat.get("transactions", []):
                     if _t.get("is_pending"):
+                        _linked = _t.get("transfer")
+                        if _linked:
+                            if _linked["id"] in seen_cal_tr:
+                                continue
+                            seen_cal_tr.add(_linked["id"])
                         _tdate = _t.get("transaction_date") or _t.get("pay_by_date") or None
                         calendar_events.append({
                             "date": _tdate or None,
@@ -695,6 +705,11 @@ def _index_inner():
         scroll_to=scroll_to,
         currency=currency,
         all_accounts=accounts,
+        month_transfers=month_transfers,
+        debt_payment_categories=[
+            {"id": c["id"], "name": c["name"], "account_id": c["account_id"]}
+            for c in database.get_debt_payment_categories()
+        ],
         db_registry=db_registry,
         active_db_name=active_db_name,
         active_db_file=active_db_file,
@@ -1185,6 +1200,16 @@ def delete_interest():
                             open=request.form.get("open", "")))
 
 # ── Transfer routes ───────────────────────────────────────────────────────────
+def _chosen_debt_category(to_account_id):
+    """Return the loan or card category picked for a transfer, or None if none was.
+    Raises ValueError if it does not belong to the receiving account."""
+    raw = request.form.get("to_category_id", "")
+    if not raw:
+        return None
+    if int(raw) not in {c["id"] for c in database.get_debt_payment_categories(to_account_id)}:
+        raise ValueError("That category is not a loan or credit card in the receiving account.")
+    return int(raw)
+
 @app.route("/add_transfer", methods=["POST"])
 def add_transfer():
     from_account_id = int(request.form["from_account_id"])
@@ -1192,8 +1217,15 @@ def add_transfer():
     transfer_date   = request.form["date"]
     amount          = float(request.form["amount"])
     description     = request.form.get("description", "")
+    try:
+        to_cat_id = _chosen_debt_category(to_account_id)
+    except ValueError as e:
+        return str(e), 400
+    if to_cat_id is None:
+        if database.get_debt_payment_categories(to_account_id):
+            return "Choose which loan or credit card this transfer pays toward.", 400
+        to_cat_id = database.ensure_transfer_category(to_account_id)
     from_cat_id = database.ensure_transfer_category(from_account_id)
-    to_cat_id   = database.ensure_transfer_category(to_account_id)
     is_pending = 1 if request.form.get("is_pending") else 0
     database.create_transfer(transfer_date, amount,
                              from_account_id, to_account_id,
@@ -1208,12 +1240,17 @@ def add_transfer():
 @app.route("/edit_transfer", methods=["POST"])
 def edit_transfer():
     is_pending = 1 if request.form.get("is_pending") else 0
+    try:
+        to_cat_id = _chosen_debt_category(int(request.form.get("to_account_id") or 0))
+    except ValueError as e:
+        return str(e), 400
     database.edit_transfer(
         int(request.form["transfer_id"]),
         request.form["date"],
         float(request.form["amount"]),
         request.form.get("description", ""),
-        is_pending
+        is_pending,
+        to_cat_id
     )
     return redirect(url_for("index",
         year=request.form.get("year"), month=request.form.get("month"),
