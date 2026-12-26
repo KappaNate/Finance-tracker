@@ -1241,7 +1241,7 @@ def undo_preview():
         "old_account":            plan["old_account"]["name"],
         "new_account":            plan["new_account"]["name"],
         "categories":             [c["name"] for c in plan["categories"]],
-        "staying":                [c["name"] for c in plan["staying"]],
+        "staying":                plan["staying"],
         "transactions":           plan["transactions"],
         "same_account_transfers": plan["same_account_transfers"],
         "dropped_balances":       plan["dropped_balances"],

@@ -2111,6 +2111,7 @@
           <p>To move a folder or category to another account, choose <strong>Move to Account</strong> from its <strong>⚙</strong> menu, then pick the account and a <strong>transfer date</strong>. You confirm before anything changes. Transactions before that date stay in the original account, and transactions on or after it go in the new one. From then on, neither account accepts a date on the other side.</p>
           <p>If the date is partway through a month, that month shows in both accounts. Its budget, minimum due and balance count in the new account.</p>
           <p>To reverse a move, choose <strong>Undo Move</strong> from the <strong>⚙</strong> menu in either account. Everything goes back to the original account, including transactions added since the move. If it can't be undone, the app tells you why.</p>
+          <p>If a category has moved more than once, undo its moves one at a time, starting with the latest. Undoing a folder's move leaves behind any category that can't go back, such as one that has moved again since. It stays in the account it's in now, outside the folder.</p>
           <p>Moving a folder moves every category in it, except a Transfers category. The balance of a loan, credit card, investment or reserve carries over. A move never transfers money, so add a transfer if the money is moving too. Debt and Investment accounts only exchange with accounts of the same type; Checking, Savings and Cash accounts exchange with each other.</p>
         </div>
 
@@ -3537,8 +3538,11 @@
       if (!p.error) {
         if (kind === 'folder' && p.categories.length)
           lines.push(`Categories going back with the folder: ${p.categories.join(', ')}.`);
+        else if (kind === 'folder')
+          lines.push('No categories will go back with the folder.');
         if (p.staying.length)
-          lines.push(`Not part of the move, so staying in ${p.new_account} outside the folder: ${p.staying.join(', ')}.`);
+          lines.push('These will stay behind, outside the folder:');
+        p.staying.forEach(c => lines.push(`• ${c.name} stays in ${c.account}, because ${c.reason}.`));
         if (p.transactions)
           lines.push(`${p.transactions} transaction${p.transactions === 1 ? '' : 's'} from ${p.new_account} will go back too, including any added since the move.`);
         if (p.same_account_transfers)

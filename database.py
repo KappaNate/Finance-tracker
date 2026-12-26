@@ -1305,6 +1305,17 @@ def get_undo_targets(kind):
     targets.update({r["moved_from_id"]: r["id"] for r in rows if r["moved_from_id"]})
     return targets
 
+def _current_account_name(conn, category_id):
+    """The account a category is in now, if it has moved on from this one. None if it hasn't."""
+    name = None
+    while True:
+        later = conn.execute("""
+            SELECT c.id, a.name FROM categories c JOIN accounts a ON c.account_id=a.id WHERE c.moved_from_id=?
+        """, (category_id,)).fetchone()
+        if not later:
+            return name
+        category_id, name = later["id"], later["name"]
+
 def plan_undo_move(kind, item_id):
     """Work out what undoing the move that created this folder or category involves.
     Raises ValueError with a message for the user if it cannot be undone."""
@@ -1324,43 +1335,59 @@ def plan_undo_move(kind, item_id):
         raise ValueError(f"{item['name']} moved again, to {later['account']} on {format_day(later['move_date'])}. "
                          "Undo that move first.")
 
-    if kind == "category":
-        cats, staying = [item], []
-    else:
-        cats = conn.execute("""
-            SELECT new.* FROM categories new JOIN categories old ON new.moved_from_id=old.id
-            WHERE old.folder_id=? AND new.account_id=? AND new.move_date=?
-            ORDER BY new.sort_order, new.id
-        """, (original["id"], item["account_id"], item["move_date"])).fetchall()
-        for cat in cats:
-            moved_on = conn.execute("""
-                SELECT a.name AS account, x.move_date FROM categories x JOIN accounts a ON x.account_id=a.id
-                WHERE x.moved_from_id=?
-            """, (cat["id"],)).fetchone()
-            if moved_on:
-                raise ValueError(f"{cat['name']} moved again, to {moved_on['account']} on "
-                                 f"{format_day(moved_on['move_date'])}. Undo that move first.")
-        going   = {c["id"] for c in cats}
-        staying = [c for c in conn.execute(
-            "SELECT * FROM categories WHERE folder_id=? ORDER BY sort_order,id", (item_id,)
-        ).fetchall() if c["id"] not in going]
-
     old_account = conn.execute("SELECT * FROM accounts WHERE id=?", (original["account_id"],)).fetchone()
     new_account = conn.execute("SELECT * FROM accounts WHERE id=?", (item["account_id"],)).fetchone()
     if _account_group(old_account["type"]) != _account_group(new_account["type"]):
         raise ValueError(f"{old_account['name']} is now a different type of account, so it can't hold this {kind}.")
 
+    def inactive_month(category_ids=()):
+        """The month transactions would be hidden in if they went back, or None."""
+        last = conn.execute(f"""
+            SELECT MAX(COALESCE(NULLIF(transaction_date,''), pay_by_date)) AS day FROM transactions
+            WHERE category_id IN ({','.join('?' * len(category_ids))})
+        """, category_ids).fetchone()["day"] or ""
+        for day in (item["move_date"], max(item["move_date"], last)):
+            year, month = int(day[:4]), int(day[5:7])
+            if not is_active_in_month(old_account, year, month):
+                return f"{date(year, month, 1):%B %Y}"
+        return None
+
+    blocked_month = inactive_month([item_id] if kind == "category" else [])
+    if blocked_month:
+        raise ValueError(f"{old_account['name']} isn't active in {blocked_month}, so transactions moved back would be hidden. "
+                         "Change its first or last month, then try again.")
+
+    cats, staying = ([item], []) if kind == "category" else ([], [])
+    if kind == "folder":
+        moved_with_folder = conn.execute("""
+            SELECT new.* FROM categories new JOIN categories old ON new.moved_from_id=old.id
+            WHERE old.folder_id=? AND new.account_id=? AND new.move_date=?
+            ORDER BY new.sort_order, new.id
+        """, (original["id"], item["account_id"], item["move_date"])).fetchall()
+        # A category that can't go back doesn't hold up the folder. It stays where it is now.
+        for cat in moved_with_folder:
+            now_in = _current_account_name(conn, cat["id"])
+            month  = inactive_month([cat["id"]])
+            if now_in:
+                staying.append({"name": cat["name"], "account": now_in, "reason": "it has moved again since"})
+            elif month:
+                staying.append({"name": cat["name"], "account": new_account["name"],
+                                "reason": f"{old_account['name']} isn't active in {month}"})
+            else:
+                cats.append(cat)
+        known = {c["id"] for c in moved_with_folder}
+        for cat in conn.execute(
+            "SELECT * FROM categories WHERE folder_id=? ORDER BY sort_order,id", (item_id,)
+        ).fetchall():
+            if cat["id"] not in known:
+                came_along = cat["move_date"] == item["move_date"] and not cat["moved_from_id"]
+                staying.append({"name": cat["name"],
+                                "account": _current_account_name(conn, cat["id"]) or new_account["name"],
+                                "reason": "its original was deleted" if came_along else "it wasn't part of this move"})
+
     marks = ",".join("?" * len(cats))
     ids   = [c["id"] for c in cats]
-    dates = conn.execute(f"""
-        SELECT COUNT(*) AS n, MAX(COALESCE(NULLIF(transaction_date,''), pay_by_date)) AS last
-        FROM transactions WHERE category_id IN ({marks})
-    """, ids).fetchone()
-    last_day = max(item["move_date"], dates["last"] or "")
-    if not is_active_in_month(old_account, int(last_day[:4]), int(last_day[5:7])):
-        raise ValueError(f"{old_account['name']} isn't active in "
-                         f"{date(int(last_day[:4]), int(last_day[5:7]), 1):%B %Y}, so transactions moved back would be hidden. "
-                         "Change its first or last month, then try again.")
+    count = conn.execute(f"SELECT COUNT(*) AS n FROM transactions WHERE category_id IN ({marks})", ids).fetchone()["n"]
     same_account = conn.execute(f"""
         SELECT COUNT(*) AS n FROM transfers tr JOIN transactions t ON tr.to_transaction_id=t.id
         WHERE t.category_id IN ({marks}) AND tr.from_account_id=?
@@ -1377,7 +1404,7 @@ def plan_undo_move(kind, item_id):
         "item": item, "original": original,
         "old_account": old_account, "new_account": new_account,
         "categories": cats, "staying": staying,
-        "transactions": dates["n"], "same_account_transfers": same_account,
+        "transactions": count, "same_account_transfers": same_account,
         "dropped_balances": dropped,
     }
 
