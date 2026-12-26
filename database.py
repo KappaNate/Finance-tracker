@@ -565,7 +565,9 @@ def get_account_summary(account_id, year, month):
         FROM categories c
         LEFT JOIN transactions t ON t.category_id=c.id
         WHERE c.account_id=?
-          AND c.category_type != 'reserve'
+          -- Deposits into a reserve only set aside money already in the account,
+          -- except transfers, which bring new money in
+          AND (c.category_type != 'reserve' OR t.id IN (SELECT to_transaction_id FROM transfers))
     """, (f"{ms}%", f"{ms}%", f"{ms}%", f"{ms}%", account_id)).fetchone()
     conn.close()
     summary = dict(result)
@@ -583,7 +585,9 @@ def get_account_carryover(account_id, year, month):
         FROM transactions t
         JOIN categories c ON t.category_id=c.id
         WHERE c.account_id=?
-          AND c.category_type != 'reserve'
+          -- Deposits into a reserve only set aside money already in the account,
+          -- except transfers, which bring new money in
+          AND (c.category_type != 'reserve' OR t.id IN (SELECT to_transaction_id FROM transfers))
           AND t.is_pending = 0
           AND (
             (t.transaction_date != '' AND t.transaction_date < ?) OR
@@ -748,18 +752,18 @@ def edit_category(category_id, name, pay_by_date='', minimum_due=0,
     conn.close()
 
 def delete_category(category_id):
-    # Transfers that paid toward a loan or card stay on record: the money still
+    # Transfers assigned to this category stay on record: the money still
     # left the other account, so move them to this account's Transfers category.
     conn = get_connection()
-    paid_by_transfer = conn.execute("""
+    linked_transfer = conn.execute("""
         SELECT c.account_id FROM categories c
         JOIN transactions t ON t.category_id = c.id
         JOIN transfers tr   ON tr.to_transaction_id = t.id
-        WHERE c.id=? AND c.category_type IN ('loan','credit_card')
+        WHERE c.id=? AND c.category_type != 'transfer'
         LIMIT 1
     """, (category_id,)).fetchone()
-    if paid_by_transfer:
-        transfer_cat_id = ensure_transfer_category(paid_by_transfer["account_id"])
+    if linked_transfer:
+        transfer_cat_id = ensure_transfer_category(linked_transfer["account_id"])
         conn.execute("""
             UPDATE transactions SET category_id=?
             WHERE category_id=? AND id IN (SELECT to_transaction_id FROM transfers)
@@ -1209,10 +1213,28 @@ def get_transfers_for_month(year, month):
     conn.close()
     return [dict(r) for r in rows]
 
-def get_debt_payment_categories(account_id=None):
-    """Loan and credit card categories, which a transfer can pay toward."""
-    return [c for c in get_categories(account_id)
-            if c["category_type"] in ("loan", "credit_card")]
+# Category types a transfer can be assigned to, by receiving account type
+TRANSFER_CATEGORY_TYPES = {
+    "Debt":    ("loan", "credit_card"),
+    "Savings": ("budget", "reserve", "income"),
+}
+
+def get_transfer_target_categories(year, month):
+    """Categories a transfer can be assigned to. active is False when the
+    category is outside its first/last month range for the given month."""
+    account_types = {a["id"]: a["type"] for a in get_accounts()}
+    targets = []
+    for c in get_categories():
+        account_type = account_types.get(c["account_id"])
+        if c["category_type"] not in TRANSFER_CATEGORY_TYPES.get(account_type, ()):
+            continue
+        started = not (c["start_year"] and c["start_month"]) or \
+            (year, month) >= (c["start_year"], c["start_month"])
+        not_ended = not (c["end_year"] and c["end_month"]) or \
+            (year, month) <= (c["end_year"], c["end_month"])
+        targets.append({"id": c["id"], "name": c["name"], "account_id": c["account_id"],
+                        "required": account_type == "Debt", "active": started and not_ended})
+    return targets
 
 def create_transfer(date, amount, from_account_id, to_account_id,
                     from_cat_id, to_cat_id, description="", is_pending=0):
@@ -1358,6 +1380,8 @@ def get_monthly_totals(year, month):
         SELECT
             COALESCE(SUM(
                 CASE WHEN a.type != 'Debt' AND c.category_type != 'transfer' AND t.type='income'
+                          -- Transfers assigned to a category are still not income
+                          AND NOT COALESCE(t.id IN (SELECT to_transaction_id FROM transfers), 0)
                      THEN t.amount ELSE 0 END
             ), 0) AS total_income,
             COALESCE(SUM(
@@ -1411,7 +1435,8 @@ def get_running_balance(account_data, year, month):
             CASE
                 -- Non-debt transfers: excluded to match income/expense card logic
                 WHEN a.type IN ('Checking','Savings','Cash','Investment')
-                     AND c.category_type = 'transfer'
+                     AND (c.category_type = 'transfer'
+                          OR t.id IN (SELECT to_transaction_id FROM transfers))
                 THEN 0
                 -- Non-debt income (salary, interest, investment gains, etc.)
                 WHEN a.type IN ('Checking','Savings','Cash','Investment')

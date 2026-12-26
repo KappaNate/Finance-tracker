@@ -1160,3 +1160,13 @@ tbody tr.pending:hover td {
   border: 1px solid var(--border-inner) !important;
   border-radius: 6px !important;
 }
+/* Number boxes: no up/down arrows */
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Transaction descriptions stay on one line; the full text shows in a bubble */
+.desc-cell { width: 40%; max-width: 0; }
+.cat-body tr:not(.note-row) > td:first-child { white-space: nowrap; }
+.desc-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desc-bubble { display: none; position: fixed; z-index: 2000; max-width: min(420px, calc(100vw - 24px)); padding: 8px 12px; border: 1px solid var(--border-inner); border-radius: 8px; background: var(--bg-form); color: var(--text-primary); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 4px 16px rgba(0,0,0,0.4); }

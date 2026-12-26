@@ -102,7 +102,7 @@ def _index_inner():
             next_year=year, next_month=month, month_options=[],
             account_data=[], all_categories=[], total_income=0, total_expenses=0,
             overall_balance=0, total_debt_remaining=0,
-            month_transfers=[], debt_payment_categories=[],
+            month_transfers=[], transfer_targets=[],
             open_panels="", scroll_to="", currency="$", all_accounts=[],
             db_registry=db_registry, active_db_name=db_manager.get_active_name(),
             active_db_file=active_file, active_db_path=db_manager.get_db_path(active_file),
@@ -222,8 +222,8 @@ def _index_inner():
                     debt_remaining += remaining
                     txns = database.get_transactions_with_running_balance(cat["id"], base_limit, year, month)
                     for t in txns:
-                        t["transfer"] = transfer_by_txn.get(t["id"])
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type": ctype,
@@ -336,6 +336,7 @@ def _index_inner():
                     txns = database.get_transactions_with_investment_balance(cat["id"], base_limit, year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type": "investment",
@@ -359,6 +360,7 @@ def _index_inner():
                     txns = database.get_transactions(cat["id"], year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     total_income += t_income
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
@@ -384,6 +386,7 @@ def _index_inner():
                     txns = database.get_transactions(cat["id"], year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type": "budget",
@@ -477,6 +480,7 @@ def _index_inner():
                     txns = database.get_transactions(cat["id"], year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type": "income",
@@ -498,6 +502,7 @@ def _index_inner():
                     txns = database.get_transactions(cat["id"], year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type": "interest",
@@ -524,6 +529,7 @@ def _index_inner():
                     txns = database.get_transactions(cat["id"], year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type":   "reserve",
@@ -552,6 +558,7 @@ def _index_inner():
                     txns = database.get_transactions(cat["id"], year, month)
                     for t in txns:
                         t["note"] = database.get_note("transaction", t["id"], year, month)
+                        t["transfer"] = transfer_by_txn.get(t["id"])
                     cat_data.append({
                         "id": cat["id"], "name": cat["name"],
                         "category_type": "budget",
@@ -706,10 +713,7 @@ def _index_inner():
         currency=currency,
         all_accounts=accounts,
         month_transfers=month_transfers,
-        debt_payment_categories=[
-            {"id": c["id"], "name": c["name"], "account_id": c["account_id"]}
-            for c in database.get_debt_payment_categories()
-        ],
+        transfer_targets=database.get_transfer_target_categories(year, month),
         db_registry=db_registry,
         active_db_name=active_db_name,
         active_db_file=active_db_file,
@@ -1200,15 +1204,18 @@ def delete_interest():
                             open=request.form.get("open", "")))
 
 # ── Transfer routes ───────────────────────────────────────────────────────────
-def _chosen_debt_category(to_account_id):
-    """Return the loan or card category picked for a transfer, or None if none was.
-    Raises ValueError if it does not belong to the receiving account."""
+def _transfer_target(to_account_id):
+    """Return (category id or None, choices) for the category picked on a transfer form.
+    Raises ValueError if the pick does not belong to the receiving account."""
+    choices = [c for c in database.get_transfer_target_categories(
+                   int(request.form["year"]), int(request.form["month"]))
+               if c["account_id"] == to_account_id]
     raw = request.form.get("to_category_id", "")
     if not raw:
-        return None
-    if int(raw) not in {c["id"] for c in database.get_debt_payment_categories(to_account_id)}:
-        raise ValueError("That category is not a loan or credit card in the receiving account.")
-    return int(raw)
+        return None, choices
+    if int(raw) not in {c["id"] for c in choices}:
+        raise ValueError("That category can't receive transfers in the receiving account.")
+    return int(raw), choices
 
 @app.route("/add_transfer", methods=["POST"])
 def add_transfer():
@@ -1218,11 +1225,11 @@ def add_transfer():
     amount          = float(request.form["amount"])
     description     = request.form.get("description", "")
     try:
-        to_cat_id = _chosen_debt_category(to_account_id)
+        to_cat_id, choices = _transfer_target(to_account_id)
     except ValueError as e:
         return str(e), 400
     if to_cat_id is None:
-        if database.get_debt_payment_categories(to_account_id):
+        if any(c["required"] and c["active"] for c in choices):
             return "Choose which loan or credit card this transfer pays toward.", 400
         to_cat_id = database.ensure_transfer_category(to_account_id)
     from_cat_id = database.ensure_transfer_category(from_account_id)
@@ -1241,9 +1248,15 @@ def add_transfer():
 def edit_transfer():
     is_pending = 1 if request.form.get("is_pending") else 0
     try:
-        to_cat_id = _chosen_debt_category(int(request.form.get("to_account_id") or 0))
+        to_account_id      = int(request.form.get("to_account_id") or 0)
+        to_cat_id, choices = _transfer_target(to_account_id)
     except ValueError as e:
         return str(e), 400
+    # Blank on a debt account leaves an older, unassigned transfer as it is.
+    # Blank on a savings account clears the category.
+    if to_cat_id is None and "to_category_id" in request.form \
+            and choices and not choices[0]["required"]:
+        to_cat_id = database.ensure_transfer_category(to_account_id)
     database.edit_transfer(
         int(request.form["transfer_id"]),
         request.form["date"],
@@ -1406,18 +1419,20 @@ def edit_category_full():
         annual_pay_by_date
     )
 
-    # Debt first month + starting balance (loan/credit_card)
-    # Skip entirely if the JS determined the user didn't touch the first-month checkbox
+    # Starting balance (loan/credit_card)
+    if request.form.get("starting_balance_debt") is not None:
+        database.update_budget_limit(category_id, float(request.form.get("starting_balance_debt") or 0))
+
+    # Debt first month (loan/credit_card)
+    # Skip if the JS determined the user didn't touch the first-month checkbox
     if request.form.get("debt_edit_sentinel") and not request.form.get("preserve_first_month"):
         has_fm   = request.form.get("has_first_month") == "1"
         fm_year  = int(request.form.get("year",  datetime.now().year))
         fm_month = int(request.form.get("month", datetime.now().month))
         if has_fm:
-            database.update_budget_limit(category_id, float(request.form.get("starting_balance_debt") or 0))
             database.set_category_start_month(category_id, fm_year, fm_month)
         else:
             database.clear_category_start_month(category_id)
-            database.update_budget_limit(category_id, 0)
 
     # Budget limit (budget categories only; not sent by debt form)
     elif request.form.get("limit") is not None and request.form.get("limit") != "":
