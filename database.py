@@ -357,6 +357,8 @@ def init_db():
         ("folders",    "start_month",   "INTEGER"),
         ("folders",    "end_year",      "INTEGER"),
         ("folders",    "end_month",     "INTEGER"),
+        ("folders",    "moved_from_id", "INTEGER"),  # the folder this one continues
+        ("folders",    "move_date",     "TEXT"),     # first day it belongs to this account, YYYY-MM-DD
         ("categories", "moved_from_id", "INTEGER"),  # the category this one continues
         ("categories", "moved_opening", "REAL"),     # that category's closing balance when budget_limit was set
         ("categories", "move_date",     "TEXT"),     # first day it belongs to this account, YYYY-MM-DD
@@ -511,6 +513,10 @@ def delete_account(account_id):
     conn = get_connection()
     for cat in conn.execute("SELECT id FROM categories WHERE account_id=?", (account_id,)).fetchall():
         _detach_moved_category(conn, cat["id"])
+    conn.execute(
+        "UPDATE folders SET moved_from_id=NULL WHERE moved_from_id IN "
+        "(SELECT id FROM folders WHERE account_id=?)", (account_id,)
+    )
     conn.execute(
         "DELETE FROM transfers WHERE from_account_id=? OR to_account_id=?",
         (account_id, account_id)
@@ -812,9 +818,16 @@ def delete_category(category_id):
     conn.execute("DELETE FROM category_pay_by_history WHERE category_id=?", (category_id,))
     conn.execute("DELETE FROM category_minimum_due_history WHERE category_id=?", (category_id,))
     conn.execute("DELETE FROM transactions WHERE category_id=?", (category_id,))
+    cat = conn.execute("SELECT * FROM categories WHERE id=?", (category_id,)).fetchone()
     conn.execute("DELETE FROM categories WHERE id=?", (category_id,))
     conn.commit()
     conn.close()
+    if cat and cat["moved_from_id"]:
+        # Moved before it started, so the original was never shown and can't be deleted by hand
+        old = conn.execute("SELECT * FROM categories WHERE id=?", (cat["moved_from_id"],)).fetchone()
+        if old and old["start_year"] and old["end_year"] and \
+                (old["end_year"], old["end_month"]) < (old["start_year"], old["start_month"]):
+            delete_category(old["id"])
 
 def update_budget_limit(category_id, limit):
     conn = get_connection()
@@ -980,6 +993,7 @@ def delete_folder(folder_id):
         "UPDATE categories SET folder_id=NULL WHERE folder_id=?",
         (folder_id,)
     )
+    conn.execute("UPDATE folders SET moved_from_id=NULL WHERE moved_from_id=?", (folder_id,))
     conn.execute("DELETE FROM folders WHERE id=?", (folder_id,))
     conn.commit()
     conn.close()
@@ -1195,45 +1209,43 @@ def _move_category(conn, cat, to_account_id, folder_id, move_date, plan):
         "SELECT COALESCE(MAX(sort_order),0)+1 FROM categories WHERE account_id=?", (to_account_id,)
     ).fetchone()[0]
 
-    if cat["start_year"] and cat["start_month"] and (cat["start_year"], cat["start_month"]) > last_month:
-        # Hasn't started by the transfer date, so it has nothing to leave behind
-        new_id = cat["id"]
-        conn.execute("UPDATE categories SET account_id=?, folder_id=?, sort_order=? WHERE id=?",
-                     (to_account_id, folder_id, order, new_id))
-    else:
-        carries_balance = cat["category_type"] in _BALANCE_TYPES
-        changes = {}
-        if not carries_balance:
-            changes["budget_limit"] = get_effective_budget_limit(cat["id"], *first_month)
-        new_id = _copy_row(
-            conn, "categories", cat, account_id=to_account_id, folder_id=folder_id, sort_order=order,
-            start_year=first_month[0], start_month=first_month[1],
-            moved_from_id=cat["id"], moved_opening=None, move_date=day,
-            pay_by_date=get_effective_pay_by_date(cat["id"], *first_month),
-            minimum_due=get_effective_minimum_due(cat["id"], *first_month),
-            **changes
-        )
-        conn.execute("UPDATE categories SET end_year=?, end_month=? WHERE id=?",
-                     (*last_month, cat["id"]))
-        conn.execute("""
-            UPDATE transactions SET category_id=?
-            WHERE category_id=? AND COALESCE(NULLIF(transaction_date,''), pay_by_date) >= ?
-        """, (new_id, cat["id"], day))
-        if carries_balance:
-            closing = _closing_balance(conn, cat["id"])
-            conn.execute("UPDATE categories SET budget_limit=?, moved_opening=? WHERE id=?",
-                         (closing, closing, new_id))
-        for table in ("category_budget_history", "category_pay_by_history",
-                      "category_minimum_due_history"):
-            conn.execute(f"""
-                UPDATE {table} SET category_id=?
-                WHERE category_id=? AND (year > ? OR (year = ? AND month > ?))
-            """, (new_id, cat["id"], last_month[0], last_month[0], last_month[1]))
-        conn.execute("""
-            INSERT INTO notes (entity_type, entity_id, year, month, content)
-            SELECT entity_type, ?, year, month, content FROM notes
-            WHERE entity_type='category' AND entity_id=?
-        """, (new_id, cat["id"]))
+    # One that hasn't started yet keeps its own first month, and its original never shows
+    start = first_month
+    if cat["start_year"] and cat["start_month"]:
+        start = max(start, (cat["start_year"], cat["start_month"]))
+    carries_balance = cat["category_type"] in _BALANCE_TYPES
+    changes = {}
+    if not carries_balance:
+        changes["budget_limit"] = get_effective_budget_limit(cat["id"], *first_month)
+    new_id = _copy_row(
+        conn, "categories", cat, account_id=to_account_id, folder_id=folder_id, sort_order=order,
+        start_year=start[0], start_month=start[1],
+        moved_from_id=cat["id"], moved_opening=None, move_date=day,
+        pay_by_date=get_effective_pay_by_date(cat["id"], *first_month),
+        minimum_due=get_effective_minimum_due(cat["id"], *first_month),
+        **changes
+    )
+    conn.execute("UPDATE categories SET end_year=?, end_month=? WHERE id=?",
+                 (*last_month, cat["id"]))
+    conn.execute("""
+        UPDATE transactions SET category_id=?
+        WHERE category_id=? AND COALESCE(NULLIF(transaction_date,''), pay_by_date) >= ?
+    """, (new_id, cat["id"], day))
+    if carries_balance:
+        closing = _closing_balance(conn, cat["id"])
+        conn.execute("UPDATE categories SET budget_limit=?, moved_opening=? WHERE id=?",
+                     (closing, closing, new_id))
+    for table in ("category_budget_history", "category_pay_by_history",
+                  "category_minimum_due_history"):
+        conn.execute(f"""
+            UPDATE {table} SET category_id=?
+            WHERE category_id=? AND (year > ? OR (year = ? AND month > ?))
+        """, (new_id, cat["id"], last_month[0], last_month[0], last_month[1]))
+    conn.execute("""
+        INSERT INTO notes (entity_type, entity_id, year, month, content)
+        SELECT entity_type, ?, year, month, content FROM notes
+        WHERE entity_type='category' AND entity_id=?
+    """, (new_id, cat["id"]))
 
     # Transfers into this category now arrive in the other account
     conn.execute("""
@@ -1267,7 +1279,8 @@ def move_to_account(kind, item_id, to_account_id, move_date):
             ).fetchone()[0]
             folder_id = _copy_row(
                 conn, "folders", folder, account_id=to_account_id, sort_order=order,
-                start_year=plan["first_month"][0], start_month=plan["first_month"][1]
+                start_year=plan["first_month"][0], start_month=plan["first_month"][1],
+                moved_from_id=folder["id"], move_date=move_date.isoformat()
             )
             conn.execute("UPDATE folders SET end_year=?, end_month=? WHERE id=?",
                          (*plan["last_month"], folder["id"]))
@@ -1278,6 +1291,168 @@ def move_to_account(kind, item_id, to_account_id, move_date):
         raise
     conn.commit()
     conn.close()
+
+def get_undo_targets(kind):
+    """Map each moved folder or category to the one whose move Undo would reverse:
+    the later half for an original, or itself if it hasn't moved on."""
+    table = {"folder": "folders", "category": "categories"}[kind]
+    conn  = get_connection()
+    rows  = conn.execute(
+        f"SELECT id, moved_from_id FROM {table} WHERE move_date IS NOT NULL"
+    ).fetchall()
+    conn.close()
+    targets = {r["id"]: r["id"] for r in rows}
+    targets.update({r["moved_from_id"]: r["id"] for r in rows if r["moved_from_id"]})
+    return targets
+
+def plan_undo_move(kind, item_id):
+    """Work out what undoing the move that created this folder or category involves.
+    Raises ValueError with a message for the user if it cannot be undone."""
+    conn  = get_connection()
+    table = {"folder": "folders", "category": "categories"}[kind]
+    item  = conn.execute(f"SELECT * FROM {table} WHERE id=?", (item_id,)).fetchone()
+    if not item or not item["move_date"]:
+        raise ValueError(f"That {kind} hasn't been moved.")
+    original = conn.execute(f"SELECT * FROM {table} WHERE id=?", (item["moved_from_id"],)).fetchone()
+    if not original:
+        raise ValueError(f"The original {item['name']} or its account was deleted, so there is nowhere to move it back to.")
+    later = conn.execute(f"""
+        SELECT a.name AS account, x.move_date FROM {table} x JOIN accounts a ON x.account_id=a.id
+        WHERE x.moved_from_id=?
+    """, (item_id,)).fetchone()
+    if later:
+        raise ValueError(f"{item['name']} moved again, to {later['account']} on {format_day(later['move_date'])}. "
+                         "Undo that move first.")
+
+    if kind == "category":
+        cats, staying = [item], []
+    else:
+        cats = conn.execute("""
+            SELECT new.* FROM categories new JOIN categories old ON new.moved_from_id=old.id
+            WHERE old.folder_id=? AND new.account_id=? AND new.move_date=?
+            ORDER BY new.sort_order, new.id
+        """, (original["id"], item["account_id"], item["move_date"])).fetchall()
+        for cat in cats:
+            moved_on = conn.execute("""
+                SELECT a.name AS account, x.move_date FROM categories x JOIN accounts a ON x.account_id=a.id
+                WHERE x.moved_from_id=?
+            """, (cat["id"],)).fetchone()
+            if moved_on:
+                raise ValueError(f"{cat['name']} moved again, to {moved_on['account']} on "
+                                 f"{format_day(moved_on['move_date'])}. Undo that move first.")
+        going   = {c["id"] for c in cats}
+        staying = [c for c in conn.execute(
+            "SELECT * FROM categories WHERE folder_id=? ORDER BY sort_order,id", (item_id,)
+        ).fetchall() if c["id"] not in going]
+
+    old_account = conn.execute("SELECT * FROM accounts WHERE id=?", (original["account_id"],)).fetchone()
+    new_account = conn.execute("SELECT * FROM accounts WHERE id=?", (item["account_id"],)).fetchone()
+    if _account_group(old_account["type"]) != _account_group(new_account["type"]):
+        raise ValueError(f"{old_account['name']} is now a different type of account, so it can't hold this {kind}.")
+
+    marks = ",".join("?" * len(cats))
+    ids   = [c["id"] for c in cats]
+    dates = conn.execute(f"""
+        SELECT COUNT(*) AS n, MAX(COALESCE(NULLIF(transaction_date,''), pay_by_date)) AS last
+        FROM transactions WHERE category_id IN ({marks})
+    """, ids).fetchone()
+    last_day = max(item["move_date"], dates["last"] or "")
+    if not is_active_in_month(old_account, int(last_day[:4]), int(last_day[5:7])):
+        raise ValueError(f"{old_account['name']} isn't active in "
+                         f"{date(int(last_day[:4]), int(last_day[5:7]), 1):%B %Y}, so transactions moved back would be hidden. "
+                         "Change its first or last month, then try again.")
+    same_account = conn.execute(f"""
+        SELECT COUNT(*) AS n FROM transfers tr JOIN transactions t ON tr.to_transaction_id=t.id
+        WHERE t.category_id IN ({marks}) AND tr.from_account_id=?
+    """, (*ids, old_account["id"])).fetchone()["n"]
+    # A starting balance edited since the move has no place in the original's history
+    dropped = []
+    for cat in cats:
+        if cat["category_type"] in _BALANCE_TYPES:
+            before, after = _current_base(conn, cat), _closing_balance(conn, cat["moved_from_id"])
+            if abs((before or 0) - after) >= 0.005:
+                dropped.append({"name": cat["name"], "from": before or 0, "to": after})
+    conn.close()
+    return {
+        "item": item, "original": original,
+        "old_account": old_account, "new_account": new_account,
+        "categories": cats, "staying": staying,
+        "transactions": dates["n"], "same_account_transfers": same_account,
+        "dropped_balances": dropped,
+    }
+
+def _undo_category_move(conn, new, old_account_id):
+    """Fold a moved category back into its original, keeping changes made since the move."""
+    old   = conn.execute("SELECT * FROM categories WHERE id=?", (new["moved_from_id"],)).fetchone()
+    first = (int(new["move_date"][:4]), int(new["move_date"][5:7]))
+
+    conn.execute("""
+        UPDATE transfers SET to_account_id=?
+        WHERE to_transaction_id IN (SELECT id FROM transactions WHERE category_id=?)
+    """, (old_account_id, new["id"]))
+    conn.execute("UPDATE transactions SET category_id=? WHERE category_id=?", (old["id"], new["id"]))
+    # Interest settings are kept once per account and month, so the original account's own win
+    conn.execute("UPDATE OR IGNORE account_interest SET account_id=?, category_id=? WHERE category_id=?",
+                 (old_account_id, old["id"], new["id"]))
+    conn.execute("DELETE FROM account_interest WHERE category_id=?", (new["id"],))
+
+    for table, column, effective in (
+        ("category_budget_history",      "budget_limit", get_effective_budget_limit),
+        ("category_pay_by_history",      "pay_by_date",  get_effective_pay_by_date),
+        ("category_minimum_due_history", "minimum_due",  get_effective_minimum_due),
+    ):
+        if column == "budget_limit" and new["category_type"] in _BALANCE_TYPES:
+            conn.execute(f"DELETE FROM {table} WHERE category_id=?", (new["id"],))
+            continue
+        value = effective(new["id"], *first)
+        conn.execute(f"""
+            UPDATE OR REPLACE {table} SET category_id=?
+            WHERE category_id=? AND (year > ? OR (year = ? AND month >= ?))
+        """, (old["id"], new["id"], first[0], first[0], first[1]))
+        conn.execute(f"DELETE FROM {table} WHERE category_id=?", (new["id"],))
+        if effective(old["id"], *first) != value:
+            conn.execute(f"INSERT OR REPLACE INTO {table} (category_id, year, month, {column}) VALUES (?,?,?,?)",
+                         (old["id"], *first, value))
+
+    notes = {r["entity_id"]: r["content"] for r in conn.execute("""
+        SELECT entity_id, content FROM notes
+        WHERE entity_type='category' AND year=0 AND month=0 AND entity_id IN (?,?)
+    """, (old["id"], new["id"])).fetchall()}
+    old_note, new_note = notes.get(old["id"]) or "", notes.get(new["id"]) or ""
+    if new_note and new_note != old_note:
+        if old_note and old_note not in new_note:
+            new_note = f"{old_note}\n{new_note}"
+        conn.execute("""
+            INSERT OR REPLACE INTO notes (entity_type, entity_id, year, month, content)
+            VALUES ('category', ?, 0, 0, ?)
+        """, (old["id"], new_note))
+    conn.execute("DELETE FROM notes WHERE entity_type='category' AND entity_id=?", (new["id"],))
+
+    conn.execute("""
+        UPDATE categories
+        SET name=?, is_annual=?, annual_pay_by_date=?, end_year=?, end_month=? WHERE id=?
+    """, (new["name"], new["is_annual"], new["annual_pay_by_date"],
+          new["end_year"], new["end_month"], old["id"]))
+    conn.execute("DELETE FROM categories WHERE id=?", (new["id"],))
+
+def undo_move(kind, item_id):
+    """Put a moved folder or category back in its original account. All or nothing."""
+    plan = plan_undo_move(kind, item_id)
+    conn = get_connection()
+    try:
+        for cat in plan["categories"]:
+            _undo_category_move(conn, cat, plan["old_account"]["id"])
+        if kind == "folder":
+            conn.execute("UPDATE folders SET name=?, end_year=NULL, end_month=NULL WHERE id=?",
+                         (plan["item"]["name"], plan["original"]["id"]))
+            conn.execute("UPDATE categories SET folder_id=NULL WHERE folder_id=?", (item_id,))
+            conn.execute("DELETE FROM folders WHERE id=?", (item_id,))
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    conn.close()
+    return plan
 
 def set_category_start_month(category_id, year, month):
     conn = get_connection()

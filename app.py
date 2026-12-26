@@ -647,8 +647,13 @@ def _index_inner():
         m["from_id"]: f"Moves to {m['to_account']} on {database.format_day(m['date'])}" for m in moves
         if (date.fromisoformat(m["date"]) - timedelta(days=1)).strftime("%Y-%m") == this_month
     }
+    undo_folders    = database.get_undo_targets("folder")
+    undo_categories = database.get_undo_targets("category")
     for acct in account_data:
+        for folder in acct["folders"]:
+            folder["undo_move_id"] = undo_folders.get(folder["id"])
         for cat in acct["categories"]:
+            cat["undo_move_id"] = undo_categories.get(cat["id"])
             cat["moves_label"] = moves_label.get(cat["id"], "")
             cat["moved_out"]   = moved_out.get(cat["id"])
             cat["counted_budget"] = 0 if cat["moved_out"] else cat["budget_limit"]
@@ -1219,6 +1224,42 @@ def move_to_account():
     return redirect(url_for("index",
         year=request.form.get("year"), month=request.form.get("month"),
         open=request.form.get("open", "")
+    ))
+
+@app.route("/undo_preview")
+def undo_preview():
+    """What undoing a move would do, for the confirmation prompt."""
+    kind = "folder" if request.args.get("kind") == "folder" else "category"
+    try:
+        plan = database.plan_undo_move(kind, int(request.args["id"]))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({
+        "kind":                   kind,
+        "name":                   plan["item"]["name"],
+        "move_date":              database.format_day(plan["item"]["move_date"]),
+        "old_account":            plan["old_account"]["name"],
+        "new_account":            plan["new_account"]["name"],
+        "categories":             [c["name"] for c in plan["categories"]],
+        "staying":                [c["name"] for c in plan["staying"]],
+        "transactions":           plan["transactions"],
+        "same_account_transfers": plan["same_account_transfers"],
+        "dropped_balances":       plan["dropped_balances"],
+    })
+
+@app.route("/undo_move", methods=["POST"])
+def undo_move():
+    kind = "folder" if request.form.get("kind") == "folder" else "category"
+    try:
+        plan = database.undo_move(kind, int(request.form["id"]))
+    except ValueError as e:
+        return str(e), 400
+    open_set = set(filter(None, request.form.get("open", "").split(",")))
+    open_set.add(f"account-{plan['old_account']['id']}")
+    block = "folder-block" if kind == "folder" else "cat-block"
+    return redirect(url_for("index",
+        year=request.form.get("year"), month=request.form.get("month"),
+        open=",".join(open_set), scroll_to=f"{block}-{plan['original']['id']}"
     ))
 
 # ── Start month routes ────────────────────────────────────────────────────────

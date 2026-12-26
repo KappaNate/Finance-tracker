@@ -352,7 +352,12 @@
                 <button class="btn-small gear-action-btn" title="Actions">⚙</button>
                 <div class="gear-dropdown-menu">
                   <button class="gear-dropdown-item" onclick="openModal('modal-edit-folder-{{ folder.id }}')">Rename Folder</button>
+                  {% if folder.undo_move_id in (none, folder.id) %}
                   <button class="gear-dropdown-item" onclick="openMoveModal('folder', {{ folder.id }})">Move to Account</button>
+                  {% endif %}
+                  {% if folder.undo_move_id %}
+                  <button class="gear-dropdown-item" onclick="openUndoMoveModal('folder', {{ folder.undo_move_id }})">Undo Move</button>
+                  {% endif %}
                   <button class="gear-dropdown-item danger" onclick="triggerDeleteFolder({{ folder.id }})">Delete Folder</button>
                 </div>
               </div>
@@ -393,7 +398,12 @@
                 <div class="gear-dropdown-menu">
                   <button class="gear-dropdown-item" onclick="openModal('modal-edit-cat-{{ cat.id }}')">Edit Category</button>
                   {% if cat.category_type != 'transfer' %}
+                  {% if cat.undo_move_id in (none, cat.id) %}
                   <button class="gear-dropdown-item" onclick="openMoveModal('category', {{ cat.id }})">Move to Account</button>
+                  {% endif %}
+                  {% if cat.undo_move_id %}
+                  <button class="gear-dropdown-item" onclick="openUndoMoveModal('category', {{ cat.undo_move_id }})">Undo Move</button>
+                  {% endif %}
                   {% endif %}
                   <button class="gear-dropdown-item danger" onclick="triggerDeleteCategory({{ cat.id }}, {{ year }}, {{ month }})">Delete Category</button>
                 </div>
@@ -948,7 +958,12 @@
                 <div class="gear-dropdown-menu">
                   <button class="gear-dropdown-item" onclick="openModal('modal-edit-cat-{{ cat.id }}')">Edit Category</button>
                   {% if cat.category_type != 'transfer' %}
+                  {% if cat.undo_move_id in (none, cat.id) %}
                   <button class="gear-dropdown-item" onclick="openMoveModal('category', {{ cat.id }})">Move to Account</button>
+                  {% endif %}
+                  {% if cat.undo_move_id %}
+                  <button class="gear-dropdown-item" onclick="openUndoMoveModal('category', {{ cat.undo_move_id }})">Undo Move</button>
+                  {% endif %}
                   {% endif %}
                   <button class="gear-dropdown-item danger" onclick="triggerDeleteCategory({{ cat.id }}, {{ year }}, {{ month }})">Delete Category</button>
                 </div>
@@ -1578,6 +1593,24 @@
     </div>
   </div>
 
+  <!-- Undo a move -->
+  <div id="modal-undo-move" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-undo-move')">
+    <div class="modal">
+      <h3 id="undo-move-title"></h3>
+      <form id="undo-move-form" action="/undo_move" method="POST" class="modal-form state-form">
+        <input type="hidden" name="kind">
+        <input type="hidden" name="id">
+        <input type="hidden" name="year"  value="{{ year }}">
+        <input type="hidden" name="month" value="{{ month }}">
+        <input type="hidden" name="open"  value="" class="open-state">
+        <div id="undo-move-details" class="move-details"></div>
+        <div class="modal-actions">
+          <button type="submit" id="undo-move-submit" class="btn-danger-confirm">Undo Move</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Transaction on the wrong side of a transfer date -->
   <div id="modal-date-limit" class="modal-overlay hidden" onclick="closeOnOverlay(event,'modal-date-limit')">
     <div class="modal">
@@ -2077,6 +2110,7 @@
           <h4>Moving Between Accounts</h4>
           <p>To move a folder or category to another account, choose <strong>Move to Account</strong> from its <strong>⚙</strong> menu, then pick the account and a <strong>transfer date</strong>. You confirm before anything changes. Transactions before that date stay in the original account, and transactions on or after it go in the new one. From then on, neither account accepts a date on the other side.</p>
           <p>If the date is partway through a month, that month shows in both accounts. Its budget, minimum due and balance count in the new account.</p>
+          <p>To reverse a move, choose <strong>Undo Move</strong> from the <strong>⚙</strong> menu in either account. Everything goes back to the original account, including transactions added since the move. If it can't be undone, the app tells you why.</p>
           <p>Moving a folder moves every category in it, except a Transfers category. The balance of a loan, credit card, investment or reserve carries over. A move never transfers money, so add a transfer if the money is moving too. Debt and Investment accounts only exchange with accounts of the same type; Checking, Savings and Cash accounts exchange with each other.</p>
         </div>
 
@@ -3467,19 +3501,53 @@
       if (p.later_transactions)
         lines.push(`${p.later_transactions} transaction${p.later_transactions === 1 ? '' : 's'} dated ${p.move_date} or later will move now.`);
       p.balances.forEach(b => {
-        const amount = (b.balance < 0 ? '-' : '') + {{ currency|tojson }} + Math.abs(b.balance).toFixed(2);
-        lines.push(`${b.name} carries over its ${b.type === 'reserve' ? 'reserve' : ''} balance of ${amount}.`.replace('  ', ' '));
+        lines.push(`${b.name} carries over its ${b.type === 'reserve' ? 'reserve' : ''} balance of ${_money(b.balance)}.`.replace('  ', ' '));
       });
       if (p.balances.some(b => b.type === 'reserve' || b.type === 'investment'))
         lines.push(`No money moves between the accounts. If you are moving the money too, add a transfer.`);
-      lines.push('This can\'t be undone automatically.');
+      lines.push('You can undo this later from the ⚙ menu.');
       document.getElementById('move-title').textContent = `Move ${p.name} to ${target}?`;
-      document.getElementById('move-confirm').replaceChildren(...lines.map(text => {
+      _showLines('move-confirm', lines);
+      _showMoveStep(true);
+    }
+    function _showLines(id, lines) {
+      document.getElementById(id).replaceChildren(...lines.map(text => {
         const el = document.createElement('p');
         el.textContent = text;
         return el;
       }));
-      _showMoveStep(true);
+    }
+    function _money(value) {
+      return (value < 0 ? '-' : '') + {{ currency|tojson }} + Math.abs(value).toFixed(2);
+    }
+
+    async function openUndoMoveModal(kind, id) {
+      const resp = await fetch(`/undo_preview?kind=${kind}&id=${id}`);
+      const p    = resp.headers.get('Content-Type').includes('json')
+        ? await resp.json() : { error: await resp.text() };
+      const form = document.getElementById('undo-move-form').elements;
+      form.kind.value = kind;
+      form.id.value   = id;
+      document.getElementById('undo-move-submit').classList.toggle('hidden', !!p.error);
+      document.getElementById('undo-move-title').textContent =
+        p.error ? 'This Move Can\'t Be Undone' : `Undo moving ${p.name}?`;
+      const lines = p.error ? [p.error] : [
+        `${p.name} goes back to ${p.old_account}, as if it never moved to ${p.new_account} on ${p.move_date}.`
+      ];
+      if (!p.error) {
+        if (kind === 'folder' && p.categories.length)
+          lines.push(`Categories going back with the folder: ${p.categories.join(', ')}.`);
+        if (p.staying.length)
+          lines.push(`Not part of the move, so staying in ${p.new_account} outside the folder: ${p.staying.join(', ')}.`);
+        if (p.transactions)
+          lines.push(`${p.transactions} transaction${p.transactions === 1 ? '' : 's'} from ${p.new_account} will go back too, including any added since the move.`);
+        if (p.same_account_transfers)
+          lines.push(`${p.same_account_transfers} transfer${p.same_account_transfers === 1 ? '' : 's'} came from ${p.old_account}, so the money will count as never having left it.`);
+        p.dropped_balances.forEach(b => lines.push(
+          `You changed ${b.name}'s starting balance after the move. That change will be dropped, so the balance on ${p.move_date} goes from ${_money(b.from)} to ${_money(b.to)}.`));
+      }
+      _showLines('undo-move-details', lines);
+      openModal('modal-undo-move');
     }
 
     // ── First month change warning ────────────────────────────────────────────
